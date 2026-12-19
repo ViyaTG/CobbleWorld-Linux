@@ -2,7 +2,9 @@
 
 *Read this in [Spanish](README.es.md).*
 
-Native Linux launcher for the **CobbleWorld** Minecraft modpack (Minecraft `1.21.1`, Fabric Loader `0.18.4`).
+Unofficial, community-made native Linux launcher for the **CobbleWorld** Minecraft modpack (Minecraft `1.21.1`, Fabric Loader `0.18.4`).
+
+> **Disclaimer:** This is an independent community project created to help Linux players run the CobbleWorld modpack natively. It is not affiliated with, maintained by, or endorsed by CobbleWorld, Mojang AB, or Microsoft.
 
 It runs Minecraft natively on Linux with a Linux Java 21 runtime and Linux LWJGL natives instead of going through Wine. Both the user installer and the portable bundle share the same Python 3 standard-library core, with a GTK 3 desktop interface and a full CLI.
 
