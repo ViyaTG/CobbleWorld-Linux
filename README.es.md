@@ -43,6 +43,15 @@ Si GTK 3 no está instalado, la interfaz de línea de comandos funciona con norm
 
 ## Instalación
 
+> ¿Buscas una guía paso a paso pensada para jugadores (incluyendo descarga en ZIP sin Git, primer arranque y solución de problemas)? Consulta la [Guía de instalación y uso para jugadores](docs/installation.es.md).
+
+Primero clona el repositorio (o descarga y descomprime el ZIP desde GitHub):
+
+```bash
+git clone https://github.com/ViyaTG/CobbleWorld-Linux.git
+cd CobbleWorld-Linux
+```
+
 ### Instalación estándar por usuario
 
 El instalador copia el launcher en `~/.local/share/cobbleworld-linux`, crea `~/.local/bin/cobbleworld-linux` y registra el acceso en el menú de aplicaciones. No requiere permisos de administrador salvo que uses `--install-deps` en los scripts específicos de distribución.

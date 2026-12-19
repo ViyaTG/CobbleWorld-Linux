@@ -43,6 +43,15 @@ If GTK 3 is not installed, the CLI still works normally.
 
 ## Installation
 
+> Looking for a beginner-friendly walkthrough (including ZIP download, first launch, and troubleshooting)? See the [Player Installation & Usage Guide](docs/installation.md).
+
+First, clone the repository (or download and extract the ZIP from GitHub):
+
+```bash
+git clone https://github.com/ViyaTG/CobbleWorld-Linux.git
+cd CobbleWorld-Linux
+```
+
 ### Standard user installation
 
 The installer copies the launcher into `~/.local/share/cobbleworld-linux`, creates `~/.local/bin/cobbleworld-linux`, and registers an application menu entry. No root privileges are needed unless you pass `--install-deps` to a distro wrapper.
