@@ -9,3 +9,4 @@ Terminal=false
 Categories=Game;
 StartupNotify=true
 StartupWMClass=cobbleworld-linux
+PrefersNonDefaultGPU=true

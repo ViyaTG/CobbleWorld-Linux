@@ -16,6 +16,7 @@ from .auth import (
 )
 from .config import LauncherSettings, load_settings, save_settings, validate_extra_jvm_args
 from .constants import DEFAULT_RAM_MB, MAX_RAM_MB, MIN_RAM_MB
+from .gpu import apply_gpu_env, detect_gpus
 from .installer_core import prepare_full_installation
 from .java_runtime import ensure_java21, find_managed_java21, find_system_java21, install_managed_java21
 from .keyring import detect_keyring, forget_all_accounts
@@ -309,6 +310,14 @@ def launch_gui(paths: LauncherPaths) -> int:
                 self.wayland_combo.append(opt, opt)
             self.wayland_combo.set_active_id(self.settings.wayland_mode)
             wl_row.pack_start(self.wayland_combo, False, False, 0)
+
+            wl_row.pack_start(Gtk.Label(label="GPU:"), False, False, 0)
+            self.gpu_combo = Gtk.ComboBoxText()
+            for opt, lbl in (("dedicated", "Dedicada (PRIME)"), ("auto", "Automática"), ("integrated", "Integrada")):
+                self.gpu_combo.append(opt, lbl)
+            self.gpu_combo.set_active_id(self.settings.gpu_mode)
+            wl_row.pack_start(self.gpu_combo, False, False, 0)
+
             self.chk_auto_join = Gtk.CheckButton(label="Entrar directo al servidor CobbleWorld")
             self.chk_auto_join.set_active(self.settings.auto_join_server)
             wl_row.pack_start(self.chk_auto_join, False, False, 0)
@@ -316,6 +325,14 @@ def launch_gui(paths: LauncherPaths) -> int:
             self.chk_close_play.set_active(self.settings.close_on_play)
             wl_row.pack_start(self.chk_close_play, False, False, 0)
             java_card.pack_start(wl_row, False, False, 0)
+
+            gpu_info = detect_gpus()
+            _, gpu_active = apply_gpu_env({}, gpu_mode=self.settings.gpu_mode, gpu_info=gpu_info)
+            self.gpu_status_label = Gtk.Label(label=f"GPU detectada: {gpu_info.summary}  |  Activo: {gpu_active}")
+            self.gpu_status_label.set_xalign(0.0)
+            self.gpu_status_label.set_line_wrap(True)
+            self.gpu_status_label.get_style_context().add_class("muted-label")
+            java_card.pack_start(self.gpu_status_label, False, False, 0)
             box.pack_start(java_card, False, False, 0)
 
             # Maintenance buttons
@@ -500,10 +517,14 @@ def launch_gui(paths: LauncherPaths) -> int:
                 self.settings.extra_jvm_args = jvm_raw
                 self.settings.custom_java_path = self.java_path_entry.get_text().strip()
                 self.settings.wayland_mode = self.wayland_combo.get_active_id() or "auto"
+                self.settings.gpu_mode = self.gpu_combo.get_active_id() or "dedicated"
                 self.settings.auto_join_server = self.chk_auto_join.get_active()
                 self.settings.close_on_play = self.chk_close_play.get_active()
                 self.settings.offline_username = self.offline_entry.get_text().strip()
                 save_settings(paths.config_file, self.settings)
+                gpu_info = detect_gpus()
+                _, gpu_active = apply_gpu_env({}, gpu_mode=self.settings.gpu_mode, gpu_info=gpu_info)
+                self.gpu_status_label.set_text(f"GPU detectada: {gpu_info.summary}  |  Activo: {gpu_active}")
                 self._append_log("Ajustes guardados correctamente.")
                 self._set_progress("Ajustes guardados.", 1.0)
             except Exception as exc:

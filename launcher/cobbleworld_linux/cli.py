@@ -17,6 +17,7 @@ from .auth import (
 )
 from .config import load_settings, save_settings, validate_extra_jvm_args
 from .constants import MAX_RAM_MB, MIN_RAM_MB
+from .gpu import apply_gpu_env, detect_gpus
 from .installer_core import prepare_full_installation
 from .java_runtime import ensure_java21, find_managed_java21, find_system_java21, install_managed_java21
 from .keyring import detect_keyring, forget_all_accounts
@@ -38,6 +39,8 @@ def _cmd_info(paths: LauncherPaths) -> int:
     managed_java = find_managed_java21(paths)
     sys_java = find_system_java21()
     ms_acc = load_saved_microsoft_session(client_id=settings.ms_client_id, auto_refresh=False)
+    gpu_info = detect_gpus()
+    _, gpu_label = apply_gpu_env({}, gpu_mode=settings.gpu_mode, gpu_info=gpu_info)
 
     print(f"CobbleWorld-Linux v{__version__}")
     print(f"  Modo:              {paths.mode}")
@@ -46,6 +49,8 @@ def _cmd_info(paths: LauncherPaths) -> int:
     print(f"  Keyring:           {kr.backend} ({'OK' if kr.available else 'NO DISPONIBLE'})")
     print(f"  Java 21 gestionado:{' ' + str(managed_java.executable) if managed_java else ' no instalado aún'}")
     print(f"  Java 21 sistema:   {' ' + str(sys_java.executable) if sys_java else ' no detectado'}")
+    print(f"  GPUs detectadas:   {gpu_info.summary}")
+    print(f"  Modo GPU activo:   {settings.gpu_mode} -> {gpu_label}")
     print(f"  Cuenta Microsoft:  {ms_acc.username if ms_acc else 'no iniciada'}")
     print(f"  RAM configurada:   {settings.ram_mb} MB")
     print(f"  Aviso Discord:     {get_discord_private_service_notice()}")
@@ -177,6 +182,8 @@ def build_parser() -> argparse.ArgumentParser:
     javap.add_argument("path")
     wlp = cfg_sub.add_parser("set-wayland", help="Modo gráfico Linux: auto, xwayland o wayland.")
     wlp.add_argument("mode", choices=["auto", "xwayland", "wayland"])
+    gpup = cfg_sub.add_parser("set-gpu", help="Selección de GPU: dedicated (por defecto), auto o integrated.")
+    gpup.add_argument("mode", choices=["dedicated", "auto", "integrated"])
 
     return parser
 
@@ -331,6 +338,12 @@ def main(argv: list[str] | None = None) -> int:
                 settings.wayland_mode = args.mode
                 save_settings(paths.config_file, settings)
                 print(f"Modo gráfico Wayland guardado: {settings.wayland_mode}")
+                return 0
+            if args.cfg_cmd == "set-gpu":
+                settings.gpu_mode = args.mode
+                save_settings(paths.config_file, settings)
+                _, label = apply_gpu_env({}, gpu_mode=settings.gpu_mode)
+                print(f"Modo GPU guardado: {settings.gpu_mode} ({label})")
                 return 0
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)

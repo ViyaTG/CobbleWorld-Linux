@@ -25,6 +25,7 @@ from cobbleworld_linux.constants import (
     MINISIGN_PUBLIC_KEYS,
 )
 from cobbleworld_linux.crypto import verify_minisign
+from cobbleworld_linux.gpu import GpuEnvironmentInfo, apply_gpu_env
 from cobbleworld_linux.installer_core import _is_linux_rule_allowed, maven_coordinate_to_relpath
 from cobbleworld_linux.java_runtime import JavaInfo
 from cobbleworld_linux.launch import build_launch_command, ensure_default_language_option
@@ -238,6 +239,31 @@ class TestCore(unittest.TestCase):
             expected_trusted_comment=EXPECTED_LAUNCHER_TRUSTED_COMMENT,
         )
         self.assertFalse(ok)
+
+    def test_dedicated_gpu_env_selection(self) -> None:
+        hybrid_nv = GpuEnvironmentInfo(
+            vendors=("0x10de", "0x1002"),
+            has_nvidia=True,
+            is_hybrid=True,
+            descriptions=("NVIDIA GeForce RTX 4050", "AMD Radeon 680M"),
+        )
+        env_nv, _ = apply_gpu_env({}, gpu_mode="dedicated", gpu_info=hybrid_nv)
+        self.assertEqual(env_nv["__NV_PRIME_RENDER_OFFLOAD"], "1")
+        self.assertEqual(env_nv["__GLX_VENDOR_LIBRARY_NAME"], "nvidia")
+        self.assertEqual(env_nv["__VK_LAYER_NV_optimus"], "NVIDIA_only")
+
+        env_int, _ = apply_gpu_env(env_nv, gpu_mode="integrated", gpu_info=hybrid_nv)
+        self.assertNotIn("__NV_PRIME_RENDER_OFFLOAD", env_int)
+        self.assertNotIn("__GLX_VENDOR_LIBRARY_NAME", env_int)
+
+        hybrid_amd = GpuEnvironmentInfo(
+            vendors=("0x8086", "0x1002"),
+            has_nvidia=False,
+            is_hybrid=True,
+            descriptions=("Intel", "AMD"),
+        )
+        env_amd, _ = apply_gpu_env({}, gpu_mode="dedicated", gpu_info=hybrid_amd)
+        self.assertEqual(env_amd["DRI_PRIME"], "1")
 
 
 if __name__ == "__main__":

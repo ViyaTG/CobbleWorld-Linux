@@ -30,6 +30,7 @@ class LauncherSettings:
     offline_username: str = ""
     ms_client_id: str = DEFAULT_MS_CLIENT_ID
     wayland_mode: str = "auto"  # "auto" | "xwayland" | "wayland"
+    gpu_mode: str = "dedicated"  # "dedicated" | "auto" | "integrated"
     extra_metadata: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
@@ -53,6 +54,7 @@ class LauncherSettings:
             offline_username=str(raw.get("offline_username", "")),
             ms_client_id=str(raw.get("ms_client_id", DEFAULT_MS_CLIENT_ID)) or DEFAULT_MS_CLIENT_ID,
             wayland_mode=str(raw.get("wayland_mode", "auto")),
+            gpu_mode=str(raw.get("gpu_mode", "dedicated")),
             extra_metadata=dict(raw.get("extra_metadata", {})),
         )
 

@@ -15,6 +15,7 @@ from .constants import (
     DEFAULT_SERVER,
     LAUNCHER_BRAND,
 )
+from .gpu import apply_gpu_env
 from .installer_core import _is_linux_rule_allowed, load_version_profiles, maven_coordinate_to_relpath
 from .java_runtime import JavaInfo
 from .manifest import LauncherManifest, PackManifest
@@ -188,6 +189,9 @@ def build_launch_command(
     elif settings.wayland_mode == "wayland":
         env.setdefault("SDL_VIDEODRIVER", "wayland")
 
+    # Dedicated GPU / PRIME Render Offload support (NVIDIA / DRI_PRIME)
+    env, _gpu_label = apply_gpu_env(env, gpu_mode=settings.gpu_mode)
+
     return cmd, env
 
 
@@ -218,6 +222,11 @@ def launch_game(
             redact_next = True
         else:
             redacted_cmd.append(tok)
+    log_fh.write(f"# CobbleWorld-Linux GPU Mode: {settings.gpu_mode}\n")
+    if env.get("__NV_PRIME_RENDER_OFFLOAD") == "1":
+        log_fh.write("# GPU Offload: NVIDIA PRIME (__NV_PRIME_RENDER_OFFLOAD=1, __GLX_VENDOR_LIBRARY_NAME=nvidia)\n")
+    elif env.get("DRI_PRIME") == "1":
+        log_fh.write("# GPU Offload: DRI_PRIME=1\n")
     log_fh.write(f"# CobbleWorld-Linux Launch Command:\n# {' '.join(redacted_cmd)}\n\n")
     log_fh.flush()
 

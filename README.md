@@ -132,6 +132,7 @@ cobbleworld-linux config set-ram 6144          # Set game memory in MB (2048-327
 cobbleworld-linux config set-jvm "-XX:+UseZGC" # Set validated extra GC flags
 cobbleworld-linux config set-java /path/java   # Use a custom Java 21 binary ("" for auto)
 cobbleworld-linux config set-wayland auto      # Choose graphics mode: auto, xwayland, or wayland
+cobbleworld-linux config set-gpu dedicated     # Choose GPU: dedicated (PRIME), auto, or integrated
 cobbleworld-linux play                         # Sync (unless --no-sync) and launch Minecraft
 cobbleworld-linux logs                         # Show latest game log and crash report paths
 cobbleworld-linux --forget-accounts            # Remove stored sessions from the system keyring
