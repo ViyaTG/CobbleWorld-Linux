@@ -1,0 +1,30 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build and distribution artifacts
+dist/
+build/
+*.tar.gz
+*.zip
+
+# Local runtime/game data (portable or dev tests)
+data/
+launcher-settings.json
+launcher-game.log
+
+# Secrets and local environment overrides
+.env
+.env.*
+!.env.example
+
+# Editor and OS files
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store

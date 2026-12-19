@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CobbleWorld Launcher
+GenericName=Minecraft Modpack Launcher
+Comment=CobbleWorld Launcher nativo para Linux (Cobblemon 1.8 / Fabric 1.21.1)
+Exec=__EXEC_PATH__
+Icon=cobbleworld-linux
+Terminal=false
+Categories=Game;
+StartupNotify=true
+StartupWMClass=cobbleworld-linux
