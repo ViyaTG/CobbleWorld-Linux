@@ -48,18 +48,46 @@ def _backup_user_edited_file(dest: Path) -> Path:
     return bak
 
 
+def _load_pack_optional_ids(pack_json_path: Path) -> dict[str, str]:
+    """Read path -> optional.id mapping from a pack.json file if present."""
+    if not pack_json_path.is_file():
+        return {}
+    try:
+        raw = json.loads(pack_json_path.read_text(encoding="utf-8"))
+        mapping: dict[str, str] = {}
+        for entry in raw.get("files", []):
+            rel = str(entry.get("path", "")).replace("\\", "/")
+            opt = entry.get("optional") if isinstance(entry.get("optional"), dict) else {}
+            opt_id = str(opt.get("id", "") or "").strip()
+            if rel and opt_id:
+                mapping[rel] = opt_id
+        return mapping
+    except Exception:
+        return {}
+
+
 def _load_sync_state(paths: LauncherPaths) -> dict[str, dict]:
     """Load previous managed file state from sync-state.json (or bootstrap from pack.prev.json)."""
+    prev_pack = paths.cache_dir / "pack.prev.json"
     if paths.sync_state_file.is_file():
         try:
             raw = json.loads(paths.sync_state_file.read_text(encoding="utf-8"))
             files = raw.get("files")
             if isinstance(files, dict):
+                # Backfill optionalId for older sync-state.json files using pack.prev.json
+                missing_opt = any(
+                    rel.startswith("mods/") and not (isinstance(info, dict) and info.get("optionalId"))
+                    for rel, info in files.items()
+                )
+                if missing_opt and prev_pack.is_file():
+                    opt_ids = _load_pack_optional_ids(prev_pack)
+                    for rel, info in files.items():
+                        if isinstance(info, dict) and not info.get("optionalId") and rel in opt_ids:
+                            info["optionalId"] = opt_ids[rel]
                 return files
         except Exception:
             pass
 
-    prev_pack = paths.cache_dir / "pack.prev.json"
     if prev_pack.is_file():
         try:
             raw = json.loads(prev_pack.read_text(encoding="utf-8"))
@@ -69,10 +97,15 @@ def _load_sync_state(paths: LauncherPaths) -> dict[str, dict]:
                 if not rel:
                     continue
                 hashes = entry.get("hashes") or {}
-                seeded[rel] = {
+                opt = entry.get("optional") if isinstance(entry.get("optional"), dict) else {}
+                item: dict[str, object] = {
                     "policy": str(entry.get("policy", "replace") or "replace"),
                     "packSha1": str(hashes.get("sha1", "")).lower(),
                 }
+                opt_id = str(opt.get("id", "") or "").strip()
+                if opt_id:
+                    item["optionalId"] = opt_id
+                seeded[rel] = item
             return seeded
         except Exception:
             pass
@@ -191,9 +224,35 @@ def sync_modpack(
     prev_state = _load_sync_state(paths)
     next_state: dict[str, dict] = {}
 
+    # Detect which optional.id mods are currently parked on disk in optional-off/
+    # so versioned .jar renames stay disabled across pack updates (while honoring
+    # manual moves back into mods/).
+    prev_parked_ids: set[str] = set()
+    for prev_rel, prev_info in prev_state.items():
+        if not prev_rel.startswith("mods/") or not prev_rel.endswith(".jar"):
+            continue
+        opt_id = str((prev_info or {}).get("optionalId", "") or "").strip()
+        if not opt_id:
+            continue
+        prev_name = Path(prev_rel).name
+        try:
+            old_active = safe_join(paths.mods_dir, prev_name)
+            old_parked = safe_join(paths.optional_off_dir, prev_name)
+        except ValueError:
+            continue
+        if old_parked.is_file() and not old_active.is_file():
+            prev_parked_ids.add(opt_id)
+
     client_files = [pf for pf in pack.files if pf.is_client_supported]
     current_paths: set[str] = set()
     total = len(client_files)
+
+    def _state_entry(pf: PackFile, policy: str, pack_sha1: str, **extra: object) -> dict[str, object]:
+        entry: dict[str, object] = {"policy": policy, "packSha1": pack_sha1}
+        if pf.optional_id:
+            entry["optionalId"] = pf.optional_id
+        entry.update(extra)
+        return entry
 
     for idx, pf in enumerate(client_files):
         norm = pf.path.replace("\\", "/")
@@ -204,22 +263,31 @@ def sync_modpack(
         prev_entry = prev_state.get(norm) or {}
         prev_pack_sha1 = str(prev_entry.get("packSha1", "")).lower()
 
-        # If an optional mod was parked in optional-off/, keep it parked and verify it there
+        # If an optional mod was parked in optional-off/ (same filename OR renamed .jar
+        # sharing the same optional.id), keep it parked in optional-off/.
         if pf.is_optional and norm.startswith("mods/"):
             parked = safe_join(paths.optional_off_dir, Path(norm).name)
             if parked.is_file() and not dest.is_file():
                 if verify_file_hashes(parked, pf.hashes):
                     report.skipped_optional += 1
                     report.verified += 1
-                    next_state[norm] = {
-                        "policy": policy,
-                        "packSha1": pack_sha1,
-                        "parked": True,
-                    }
+                    next_state[norm] = _state_entry(pf, policy, pack_sha1, parked=True)
                     continue
                 else:
                     # Corrupted parked copy: re-download into optional-off/ so it stays disabled
                     dest = parked
+            elif not dest.is_file() and pf.optional_id and pf.optional_id in prev_parked_ids:
+                # Renamed/updated .jar for a previously disabled optional mod: keep disabled
+                dest = parked
+        elif not pf.is_optional and norm.startswith("mods/"):
+            # If a mod was promoted from optional to required with the same filename,
+            # clean up any stale copy left in optional-off/.
+            stale_parked = safe_join(paths.optional_off_dir, Path(norm).name)
+            if stale_parked.is_file():
+                try:
+                    stale_parked.unlink()
+                except OSError:
+                    pass
 
         needs_download = False
         if not dest.is_file():
@@ -228,27 +296,17 @@ def sync_modpack(
             # Never overwrite an existing 'once' file (e.g. servers.dat), even on repair
             report.kept_once += 1
             report.verified += 1
-            next_state[norm] = {
-                "policy": policy,
-                "packSha1": pack_sha1,
-            }
+            next_state[norm] = _state_entry(pf, policy, pack_sha1)
         elif policy == "keep-edits" and not repair:
             if pf.hashes and verify_file_hashes(dest, pf.hashes):
                 # Already matches the new pack version
                 report.verified += 1
-                next_state[norm] = {
-                    "policy": policy,
-                    "packSha1": pack_sha1,
-                }
+                next_state[norm] = _state_entry(pf, policy, pack_sha1)
             elif prev_pack_sha1 and pack_sha1 and pack_sha1 == prev_pack_sha1:
                 # Pack's copy has NOT changed since the last install: keep the player's local edits.
                 report.kept_edits += 1
                 report.verified += 1
-                next_state[norm] = {
-                    "policy": policy,
-                    "packSha1": pack_sha1,
-                    "userEdited": True,
-                }
+                next_state[norm] = _state_entry(pf, policy, pack_sha1, userEdited=True)
             else:
                 # Pack's copy changed since the last install (or file was newly introduced in the pack).
                 # If the player had local edits, back them up first and install the new pack copy so
@@ -264,16 +322,10 @@ def sync_modpack(
                 report.repaired += 1
             else:
                 report.verified += 1
-                next_state[norm] = {
-                    "policy": policy,
-                    "packSha1": pack_sha1,
-                }
+                next_state[norm] = _state_entry(pf, policy, pack_sha1)
         else:
             report.verified += 1
-            next_state[norm] = {
-                "policy": policy,
-                "packSha1": pack_sha1,
-            }
+            next_state[norm] = _state_entry(pf, policy, pack_sha1)
 
         if needs_download:
             tasks.append((pf, dest, norm))
@@ -302,11 +354,12 @@ def sync_modpack(
                             shutil.copy2(dest, opt_bak_copy)
                         except OSError:
                             pass
-                    next_state[norm] = {
-                        "policy": pf.policy if pf.policy in ("replace", "keep-edits", "once") else "replace",
-                        "packSha1": (pf.hashes.get("sha1") or "").lower(),
-                        "parked": dest.parent == paths.optional_off_dir,
-                    }
+                    next_state[norm] = _state_entry(
+                        pf,
+                        pf.policy if pf.policy in ("replace", "keep-edits", "once") else "replace",
+                        (pf.hashes.get("sha1") or "").lower(),
+                        parked=(dest.parent == paths.optional_off_dir),
+                    )
                 except Exception as exc:
                     report.failed.append(f"{norm}: {exc}")
                 done += 1

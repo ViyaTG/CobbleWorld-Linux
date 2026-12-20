@@ -585,6 +585,162 @@ class TestCore(unittest.TestCase):
             mark_news_seen(paths, feed)
             self.assertFalse(has_unread_news(paths, feed))
 
+    def test_sync_preserves_parked_optional_across_jar_rename_and_promotion(self) -> None:
+        import hashlib
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = resolve_paths(portable=True, portable_root=Path(tmp))
+            paths.ensure_dirs()
+
+            # 1. Heavy optional parked in optional-off/ (old jar name)
+            (paths.optional_off_dir / "DistantHorizons-3.3.3.jar").write_bytes(b"dh-333")
+            # 2. Optional previously marked parked in state, but player manually moved it back to mods/
+            (paths.mods_dir / "fallingleaves-1.0.jar").write_bytes(b"fl-10")
+            # 3. Optional parked in optional-off/ that gets promoted to required in the new pack
+            (paths.optional_off_dir / "promo-1.0.jar").write_bytes(b"promo-10")
+            # 4. Legacy optional parked in optional-off/ whose sync-state entry lacks optionalId (backfilled via pack.prev.json)
+            (paths.optional_off_dir / "legacy-1.0.jar").write_bytes(b"leg-10")
+
+            paths.sync_state_file.write_text(
+                json.dumps(
+                    {
+                        "formatVersion": 1,
+                        "packVersion": "1.0.8-beta",
+                        "files": {
+                            "mods/DistantHorizons-3.3.3.jar": {
+                                "policy": "replace",
+                                "packSha1": hashlib.sha1(b"dh-333").hexdigest(),
+                                "optionalId": "distant-horizons",
+                                "parked": True,
+                            },
+                            "mods/fallingleaves-1.0.jar": {
+                                "policy": "replace",
+                                "packSha1": hashlib.sha1(b"fl-10").hexdigest(),
+                                "optionalId": "falling-leaves",
+                                "parked": True,
+                            },
+                            "mods/promo-1.0.jar": {
+                                "policy": "replace",
+                                "packSha1": hashlib.sha1(b"promo-10").hexdigest(),
+                                "optionalId": "promo-mod",
+                                "parked": True,
+                            },
+                            "mods/legacy-1.0.jar": {
+                                "policy": "replace",
+                                "packSha1": hashlib.sha1(b"leg-10").hexdigest(),
+                                "parked": True,
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (paths.cache_dir / "pack.prev.json").write_text(
+                json.dumps(
+                    {
+                        "files": [
+                            {
+                                "path": "mods/legacy-1.0.jar",
+                                "env": {"client": "optional"},
+                                "optional": {"id": "legacy-opt"},
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            new_payloads = {
+                "DistantHorizons-3.3.4.jar": b"dh-334",
+                "fallingleaves-1.1.jar": b"fl-11",
+                "promo-1.1.jar": b"promo-11",
+                "legacy-1.1.jar": b"leg-11",
+            }
+
+            new_pack = PackManifest.from_dict(
+                {
+                    "formatVersion": 1,
+                    "game": "minecraft",
+                    "versionId": "1.0.9-beta",
+                    "name": "CobbleWorld",
+                    "dependencies": {"minecraft": "1.21.1", "fabric-loader": "0.18.4"},
+                    "files": [
+                        {
+                            "path": "mods/DistantHorizons-3.3.4.jar",
+                            "hashes": {"sha1": hashlib.sha1(new_payloads["DistantHorizons-3.3.4.jar"]).hexdigest()},
+                            "downloads": ["https://packs.cobbleworld.net/f/dh"],
+                            "fileSize": len(new_payloads["DistantHorizons-3.3.4.jar"]),
+                            "env": {"client": "optional"},
+                            "optional": {"id": "distant-horizons", "name": "Distant Horizons", "perf": "heavy"},
+                            "policy": "replace",
+                        },
+                        {
+                            "path": "mods/fallingleaves-1.1.jar",
+                            "hashes": {"sha1": hashlib.sha1(new_payloads["fallingleaves-1.1.jar"]).hexdigest()},
+                            "downloads": ["https://packs.cobbleworld.net/f/fl"],
+                            "fileSize": len(new_payloads["fallingleaves-1.1.jar"]),
+                            "env": {"client": "optional"},
+                            "optional": {"id": "falling-leaves", "name": "Falling Leaves", "perf": "light"},
+                            "policy": "replace",
+                        },
+                        {
+                            "path": "mods/promo-1.1.jar",
+                            "hashes": {"sha1": hashlib.sha1(new_payloads["promo-1.1.jar"]).hexdigest()},
+                            "downloads": ["https://packs.cobbleworld.net/f/promo"],
+                            "fileSize": len(new_payloads["promo-1.1.jar"]),
+                            "env": {"client": "required"},
+                            "policy": "replace",
+                        },
+                        {
+                            "path": "mods/legacy-1.1.jar",
+                            "hashes": {"sha1": hashlib.sha1(new_payloads["legacy-1.1.jar"]).hexdigest()},
+                            "downloads": ["https://packs.cobbleworld.net/f/leg"],
+                            "fileSize": len(new_payloads["legacy-1.1.jar"]),
+                            "env": {"client": "optional"},
+                            "optional": {"id": "legacy-opt", "name": "Legacy Opt", "perf": "light"},
+                            "policy": "replace",
+                        },
+                    ],
+                }
+            )
+
+            def fake_download(_urls, dest, _hashes=None, _size=0):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(new_payloads[dest.name])
+
+            with patch("cobbleworld_linux.installer_core.download_file_verified", side_effect=fake_download):
+                rep = sync_modpack(paths, new_pack, repair=False)
+
+            self.assertEqual(rep.downloaded, 4)
+            self.assertEqual(rep.removed, 4)
+
+            # 1. Heavy parked mod stays parked under new jar name, old jar removed
+            self.assertTrue((paths.optional_off_dir / "DistantHorizons-3.3.4.jar").is_file())
+            self.assertFalse((paths.mods_dir / "DistantHorizons-3.3.4.jar").exists())
+            self.assertFalse((paths.optional_off_dir / "DistantHorizons-3.3.3.jar").exists())
+
+            # 2. Manually re-enabled mod stays active in mods/ under new jar name
+            self.assertTrue((paths.mods_dir / "fallingleaves-1.1.jar").is_file())
+            self.assertFalse((paths.optional_off_dir / "fallingleaves-1.1.jar").exists())
+            self.assertFalse((paths.mods_dir / "fallingleaves-1.0.jar").exists())
+
+            # 3. Promoted mod is installed into mods/ and old parked copy removed
+            self.assertTrue((paths.mods_dir / "promo-1.1.jar").is_file())
+            self.assertFalse((paths.optional_off_dir / "promo-1.0.jar").exists())
+
+            # 4. Legacy state backfilled via pack.prev.json stays parked under new jar name
+            self.assertTrue((paths.optional_off_dir / "legacy-1.1.jar").is_file())
+            self.assertFalse((paths.mods_dir / "legacy-1.1.jar").exists())
+            self.assertFalse((paths.optional_off_dir / "legacy-1.0.jar").exists())
+
+            # Verify sync-state.json saved optionalId for future updates
+            saved = json.loads(paths.sync_state_file.read_text(encoding="utf-8"))["files"]
+            self.assertEqual(saved["mods/DistantHorizons-3.3.4.jar"]["optionalId"], "distant-horizons")
+            self.assertTrue(saved["mods/DistantHorizons-3.3.4.jar"]["parked"])
+            self.assertEqual(saved["mods/fallingleaves-1.1.jar"]["optionalId"], "falling-leaves")
+            self.assertFalse(saved["mods/fallingleaves-1.1.jar"]["parked"])
+
 
 if __name__ == "__main__":
     unittest.main()
