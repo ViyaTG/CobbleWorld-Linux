@@ -16,7 +16,11 @@
 | `auth.py` | Microsoft OAuth2 PKCE + Xbox Live + XSTS + Minecraft Services flow, offline UUIDv3 profiles, and Discord limitation notice |
 | `manifest.py` | Fetching and cryptographic verification of `launcher.json` (`.minisig`) and `pack.json` (Modrinth index v1) |
 | `java_runtime.py` | Java 21 discovery (custom -> managed -> system) and verified Eclipse Adoptium Temurin 21 JRE installation for Linux |
-| `installer_core.py` | Parallel modpack sync, Minecraft `1.21.1` + Fabric `0.18.4` Linux library installation, native `.so` extraction, Mojang assets, and integrity repair |
+| `installer_core.py` | Policy-aware parallel modpack sync (`replace`/`keep-edits`/`once`), obsolete file cleanup, Minecraft `1.21.1` + Fabric `0.18.4` Linux library installation, native `.so` extraction, Mojang assets, and integrity repair |
+| `gpu.py` | Hybrid GPU detection and NVIDIA PRIME / `DRI_PRIME` render offload environment setup |
+| `lowmem.py` | Low Memory Mode detection (`/proc/meminfo`), pre-launch config caps (`options.txt`, ModernFix, Xaero's World Map, Distant Horizons), and G1GC flag filtering |
+| `news.py` | Official `news.json` client with anti-rollback checks, local cache fallback, and unread state tracking |
+| `optimizer.py` | Client-side FPS optimization preset manager (`equilibrado.json`, `agresivo.json`), automatic backup, clean profile switching, and full restore |
 | `mods.py` | Optional mod state management (`mods/` <-> `optional-off/`) and detection of user-added `.jar` files |
 | `launch.py` | Linux classpath assembly, JVM argument expansion, environment sanitization, process launch, `launcher-game.log`, and crash-report lookup |
 | `status.py` | Minecraft Server List Ping (SLP) client for `cobbleworld.net` |
@@ -32,7 +36,8 @@ In installed mode the game directory defaults to `$XDG_DATA_HOME/cobbleworld` (`
 ├── launcher-settings.json
 ├── launcher-game.log
 ├── options.txt
-├── launcher-cache/         # Cached manifests and anti-rollback sequence
+├── launcher-cache/         # Cached manifests, sync-state.json, news cache, and anti-rollback sequence
+├── optimizer-profiles/     # Editable FPS presets (equilibrado.json, agresivo.json) and .backup-original/
 ├── runtime/                # Managed Linux Java 21 JRE (.cw-java.json)
 ├── versions/               # Minecraft 1.21.1 and Fabric 0.18.4 JSON/JARs
 ├── libraries/              # Vanilla Linux libraries and Fabric libraries

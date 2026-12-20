@@ -18,6 +18,7 @@ from .constants import (
 from .gpu import apply_gpu_env
 from .installer_core import _is_linux_rule_allowed, load_version_profiles, maven_coordinate_to_relpath
 from .java_runtime import JavaInfo
+from .lowmem import apply_low_memory_mode, filter_low_memory_jvm_args
 from .manifest import LauncherManifest, PackManifest
 from .paths import LauncherPaths, safe_join
 
@@ -147,7 +148,10 @@ def build_launch_command(
         "classpath": classpath,
     }
 
-    extra_jvm = validate_extra_jvm_args(settings.extra_jvm_args)
+    extra_jvm = filter_low_memory_jvm_args(
+        validate_extra_jvm_args(settings.extra_jvm_args),
+        low_memory=settings.effective_low_memory(),
+    )
     ram_mb = int(settings.ram_mb)
     min_ram_mb = min(ram_mb, max(1024, ram_mb // 2))
 
@@ -207,6 +211,9 @@ def launch_game(
     """Launch Minecraft natively on Linux, capturing stdout/stderr into launcher-game.log."""
     paths.ensure_dirs()
     ensure_default_language_option(paths, settings.language)
+    low_mem_changes: list[str] = []
+    if settings.effective_low_memory():
+        low_mem_changes = apply_low_memory_mode(paths)
     cmd, env = build_launch_command(paths, settings, java_info, account, pack, launcher_manifest)
 
     # Open log file with sanitized header (never log accessToken!)
@@ -223,6 +230,9 @@ def launch_game(
         else:
             redacted_cmd.append(tok)
     log_fh.write(f"# CobbleWorld-Linux GPU Mode: {settings.gpu_mode}\n")
+    log_fh.write(f"# CobbleWorld-Linux Low Memory Mode: {settings.effective_low_memory()}\n")
+    for chg in low_mem_changes:
+        log_fh.write(f"# Low Memory tweak applied: {chg}\n")
     if env.get("__NV_PRIME_RENDER_OFFLOAD") == "1":
         log_fh.write("# GPU Offload: NVIDIA PRIME (__NV_PRIME_RENDER_OFFLOAD=1, __GLX_VENDOR_LIBRARY_NAME=nvidia)\n")
     elif env.get("DRI_PRIME") == "1":

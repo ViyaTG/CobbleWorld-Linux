@@ -25,6 +25,10 @@ class LauncherPaths:
     crash_reports_dir: Path
     game_log_file: Path
     sequence_file: Path
+    sync_state_file: Path
+    news_cache_file: Path
+    news_seen_file: Path
+    optimizer_dir: Path
 
     def ensure_dirs(self) -> None:
         for d in (
@@ -88,6 +92,10 @@ def resolve_paths(
         crash_reports_dir=game_dir / "crash-reports",
         game_log_file=game_dir / "launcher-game.log",
         sequence_file=game_dir / "launcher-cache" / "accepted-sequence",
+        sync_state_file=game_dir / "launcher-cache" / "sync-state.json",
+        news_cache_file=game_dir / "launcher-cache" / "news.json",
+        news_seen_file=game_dir / "launcher-cache" / "news-seen",
+        optimizer_dir=game_dir / "optimizer-profiles",
     )
 
 

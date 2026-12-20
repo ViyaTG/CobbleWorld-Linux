@@ -16,7 +16,11 @@
 | `auth.py` | Flujo Microsoft OAuth2 PKCE + Xbox Live + XSTS + Minecraft Services, perfiles offline UUIDv3 y aviso sobre Discord |
 | `manifest.py` | Descarga y verificación criptográfica de `launcher.json` (`.minisig`) y `pack.json` (índice Modrinth v1) |
 | `java_runtime.py` | Detección de Java 21 (personalizado -> gestionado -> sistema) e instalación verificada de Eclipse Adoptium Temurin 21 JRE para Linux |
-| `installer_core.py` | Sincronización paralela del modpack, instalación de librerías Linux de Minecraft `1.21.1` + Fabric `0.18.4`, extracción de nativos `.so`, assets de Mojang y reparación |
+| `installer_core.py` | Sincronización paralela del modpack respetando políticas (`replace`/`keep-edits`/`once`), limpieza de obsoletos, instalación de librerías Linux de Minecraft `1.21.1` + Fabric `0.18.4`, extracción de nativos `.so`, assets de Mojang y reparación |
+| `gpu.py` | Detección de GPUs híbridas y configuración de entorno para NVIDIA PRIME / `DRI_PRIME` |
+| `lowmem.py` | Detección de RAM del sistema (`/proc/meminfo`), ajustes previos al arranque del Modo de poca memoria (`options.txt`, ModernFix, Xaero's World Map, Distant Horizons) y filtrado de flags G1GC |
+| `news.py` | Cliente de `news.json` con control anti-rollback, respaldo local en caché y seguimiento de noticias sin leer |
+| `optimizer.py` | Gestor de perfiles FPS del lado del cliente (`equilibrado.json`, `agresivo.json`) con respaldo automático, cambio limpio y restauración completa |
 | `mods.py` | Gestión de mods opcionales (`mods/` <-> `optional-off/`) y detección de archivos `.jar` añadidos por el usuario |
 | `launch.py` | Construcción del classpath Linux, expansión de argumentos JVM, limpieza del entorno, ejecución del juego, `launcher-game.log` y búsqueda de crash reports |
 | `status.py` | Cliente Minecraft Server List Ping (SLP) para `cobbleworld.net` |
@@ -32,7 +36,8 @@ En modo instalado, la carpeta del juego por defecto es `$XDG_DATA_HOME/cobblewor
 ├── launcher-settings.json
 ├── launcher-game.log
 ├── options.txt
-├── launcher-cache/         # Caché de manifiestos y secuencia anti-rollback
+├── launcher-cache/         # Caché de manifiestos, sync-state.json, caché de noticias y secuencia anti-rollback
+├── optimizer-profiles/     # Perfiles FPS editables (equilibrado.json, agresivo.json) y .backup-original/
 ├── runtime/                # JRE Java 21 Linux gestionado (.cw-java.json)
 ├── versions/               # JSON y JARs de Minecraft 1.21.1 y Fabric 0.18.4
 ├── libraries/              # Librerías Linux de Minecraft y Fabric

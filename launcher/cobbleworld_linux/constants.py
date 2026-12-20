@@ -4,7 +4,7 @@ from __future__ import annotations
 
 APP_ID = "net.cobbleworld.LauncherLinux"
 LAUNCHER_BRAND = "CobbleWorld-Linux"
-COMPAT_LAUNCHER_VERSION = "1.1.2"
+COMPAT_LAUNCHER_VERSION = "1.1.6"
 DEFAULT_SERVER = "cobbleworld.net"
 DEFAULT_SERVER_PORT = 25565
 
@@ -12,6 +12,7 @@ DEFAULT_SERVER_PORT = 25565
 LAUNCHER_MANIFEST_URL = "https://packs.cobbleworld.net/launcher/launcher.json"
 LAUNCHER_MANIFEST_SIG_URL = "https://packs.cobbleworld.net/launcher/launcher.json.minisig"
 PACK_BASE_URL = "https://packs.cobbleworld.net/launcher/"
+DEFAULT_NEWS_URL = "https://packs.cobbleworld.net/launcher/news.json"
 
 # Minisign public keys used to verify launcher.json signatures
 MINISIGN_PUBLIC_KEYS = (
@@ -44,6 +45,14 @@ DEFAULT_RAM_MB = 6144
 MIN_RAM_MB = 2048
 MAX_RAM_MB = 32768
 MAX_EXTRA_JVM_ARGS = 32
+LOW_MEMORY_THRESHOLD_MB = 8192
+
+# G1 periodic heap-shrinking flags removed in Launcher 1.1.5 low-memory mode
+LOW_MEMORY_STRIPPED_G1_FLAGS = frozenset({
+    "-XX:G1PeriodicGCInterval=15000",
+    "-XX:MinHeapFreeRatio=10",
+    "-XX:MaxHeapFreeRatio=30",
+})
 
 # Environment variables stripped before launching Java
 BLOCKED_JAVA_ENV_VARS = (
@@ -87,8 +96,15 @@ ALLOWED_XX_VALUE_FLAGS = frozenset({
     "G1HeapRegionSize",
     "InitiatingHeapOccupancyPercent",
     "G1RSetUpdatingPauseTimePercent",
+    "G1PeriodicGCInterval",
+    "MinHeapFreeRatio",
+    "MaxHeapFreeRatio",
     "SurvivorRatio",
     "MaxTenuringThreshold",
+    "ParallelGCThreads",
+    "ConcGCThreads",
+    "MaxInlineLevel",
+    "ReservedCodeCacheSize",
 })
 
 # Allowed download hosts for modpack/Minecraft/Java integrity
@@ -106,4 +122,4 @@ ALLOWED_HTTPS_HOSTS = frozenset({
     "release-assets.githubusercontent.com",
 })
 
-HTTP_USER_AGENT = "CobbleWorld-Launcher-Linux/1.1.2"
+HTTP_USER_AGENT = "CobbleWorld-Launcher-Linux/1.1.6"

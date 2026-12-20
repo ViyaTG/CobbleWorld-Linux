@@ -11,10 +11,12 @@ Ejecuta Minecraft de forma nativa en Linux con Java 21 para Linux y librerías L
 ## Características
 
 - **Verificación de manifiestos firmados:** Descarga `launcher.json` y valida su firma Minisign (Ed25519 / BLAKE2b-512), fecha de expiración, secuencia anti-rollback y hash SHA-256 de `pack.json`.
-- **Sincronización y reparación del modpack:** Descarga y comprueba los archivos del modpack (SHA-512 / SHA-1), Minecraft `1.21.1`, Fabric Loader `0.18.4`, nativos para Linux y recursos de Mojang. El modo de reparación revisa todos los archivos y vuelve a descargar los que falten o estén dañados.
+- **Sincronización incremental y reparación del modpack:** Descarga y comprueba únicamente los archivos nuevos o modificados del modpack (SHA-512 / SHA-1), respeta las políticas `replace`, `keep-edits` y `once`, limpia archivos obsoletos eliminados en nuevas versiones e instala Minecraft `1.21.1`, Fabric Loader `0.18.4`, nativos para Linux y recursos de Mojang. El modo de reparación revisa todos los archivos y vuelve a descargar los que falten o estén dañados.
 - **Java 21 gestionado para Linux:** Detecta una instalación local de Java 21 o descarga y verifica Eclipse Adoptium Temurin 21 JRE para Linux (`x64` / `aarch64`), con soporte para indicar un ejecutable Java propio.
 - **Gestión de mods opcionales:** Activa o desactiva mods opcionales moviéndolos entre `mods/` y `optional-off/`, sin tocar los mods extra añadidos por el usuario.
-- **Memoria RAM y argumentos JVM:** Permite ajustar la memoria del juego (`6144 MB` por defecto) y valida argumentos extra de GC, limpiando variables de entorno conflictivas de Java antes de lanzar el proceso.
+- **Memoria RAM, Modo de poca memoria y argumentos JVM:** Permite ajustar la memoria del juego (`6144 MB` por defecto), incluye Modo de poca memoria (se activa solo en PCs con 8 GB de RAM o menos: limita distancia de renderizado/simulación a `5`, desactiva Distant Horizons, limita el mapa de Xaero a `120` regiones, activa recursos dinámicos en ModernFix y filtra flags de G1GC que provocan tirones) y valida argumentos extra de GC limpiando variables conflictivas de Java antes de lanzar.
+- **Perfiles de optimización FPS (100 % cliente):** Incluye dos perfiles editables en JSON (`equilibrado` y `agresivo`) para activar, alternar o restaurar manualmente con respaldo automático. Consulta [docs/optimization.es.md](docs/optimization.es.md) para ver cada ajuste que modifican y qué esperar de cada perfil.
+- **Novedades oficiales:** Consulta `news.json` con indicador de noticias sin leer en la pestaña **Novedades** de la interfaz gráfica y en la CLI (`cobbleworld-linux news`).
 - **Cuentas Microsoft y modo offline:** Soporta inicio de sesión Microsoft OAuth2 PKCE guardado en el keyring del sistema mediante `secret-tool` (libsecret), además de perfiles locales offline. Nunca guarda tokens en texto plano.
 - **Estado del servidor y registros:** Consulta `cobbleworld.net` por protocolo Minecraft Server List Ping, guarda la salida del juego en `launcher-game.log` y localiza informes de error (`crash-reports`).
 - **Modo instalado y modo portable:** Se instala por usuario en directorios XDG (sin `root`) o se ejecuta de forma autocontenida desde una sola carpeta.
@@ -118,17 +120,24 @@ O utiliza directamente la CLI:
 ```bash
 cobbleworld-linux info                         # Muestra rutas, modo, keyring y estado de Java 21
 cobbleworld-linux status                       # Consulta el estado de cobbleworld.net
+cobbleworld-linux news                         # Muestra las novedades oficiales de CobbleWorld
 cobbleworld-linux auth login-microsoft         # Inicia sesión con Microsoft (OAuth2 PKCE)
 cobbleworld-linux auth status                  # Comprueba sesión activa y estado del keyring
 cobbleworld-linux auth set-offline MiUsuario   # Configura un perfil local offline
 cobbleworld-linux java install                 # Descarga Adoptium Temurin 21 JRE para Linux
-cobbleworld-linux sync                         # Descarga o actualiza modpack, Minecraft, Fabric y assets
+cobbleworld-linux sync                         # Descarga o actualiza incrementalmente modpack, Minecraft, Fabric y assets
+cobbleworld-linux update                       # Comprueba el manifiesto firmado y aplica actualizaciones incrementales
 cobbleworld-linux repair                       # Verifica hashes y repara archivos faltantes o dañados
 cobbleworld-linux mods list                    # Lista mods obligatorios, opcionales y mods extra
 cobbleworld-linux mods disable <mod.jar>       # Desactiva un mod opcional
 cobbleworld-linux mods enable <mod.jar>        # Vuelve a activar un mod opcional
+cobbleworld-linux optimize list                # Lista los perfiles de optimización FPS disponibles
+cobbleworld-linux optimize apply equilibrado   # Aplica el perfil equilibrado (con respaldo automático)
+cobbleworld-linux optimize apply agresivo      # Cambia de forma limpia al perfil agresivo
+cobbleworld-linux optimize restore             # Restaura configs, mods opcionales y argumentos JVM originales
 cobbleworld-linux config show                  # Muestra la configuración actual
 cobbleworld-linux config set-ram 6144          # Ajusta memoria RAM en MB (2048-32768)
+cobbleworld-linux config set-low-memory auto   # Modo de poca memoria: auto (<=8 GB), on u off
 cobbleworld-linux config set-jvm "-XX:+UseZGC" # Configura flags extra de GC validados
 cobbleworld-linux config set-java /ruta/java   # Usa un binario Java 21 propio ("" = automático)
 cobbleworld-linux config set-wayland auto      # Modo gráfico: auto, xwayland o wayland
@@ -168,7 +177,7 @@ CobbleWorld-Linux/
 └── docs/               # Documentación técnica (EN / ES)
 ```
 
-Consulta [docs/architecture.es.md](docs/architecture.es.md) para ver los módulos, el flujo de datos y las validaciones de seguridad.
+Consulta [docs/architecture.es.md](docs/architecture.es.md) para ver los módulos, el flujo de datos y las validaciones de seguridad. Para conocer los perfiles de optimización FPS y los cambios exactos de configuración, revisa [docs/optimization.es.md](docs/optimization.es.md).
 
 ## Contribuir
 

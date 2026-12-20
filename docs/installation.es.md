@@ -155,3 +155,7 @@ El comando se instala en `~/.local/bin/cobbleworld-linux`. Puedes abrir **Cobble
 ### Fallos de ventana, ratón o gráficos en Wayland
 
 Entra en **Ajustes y reparación**, cambia **Sesión gráfica Linux** de `auto` a `xwayland`, pulsa **Guardar ajustes** y vuelve a iniciar el juego.
+
+### FPS inestables o tirones en servidores multijugador
+
+Abre **Ajustes y reparación** y prueba los perfiles de optimización del lado del cliente (`equilibrado` o `agresivo`), o activa el **Modo de poca memoria** si tu equipo tiene 8 GB de RAM o menos. Consulta la guía de [Perfiles de optimización de FPS](optimization.es.md) para ver qué configuración modifica cada perfil.

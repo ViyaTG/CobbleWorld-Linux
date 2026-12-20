@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .config import read_accepted_sequence, write_accepted_sequence
 from .constants import (
+    DEFAULT_NEWS_URL,
     EXPECTED_LAUNCHER_TRUSTED_COMMENT,
     HTTP_USER_AGENT,
     LAUNCHER_MANIFEST_SIG_URL,
@@ -34,6 +35,7 @@ class LauncherManifest:
     min_launcher: str
     server: str
     recommended_ram_mb: int
+    news_url: str
     features: dict[str, bool]
     links: dict[str, str]
     java: dict[str, dict]
@@ -54,6 +56,7 @@ class LauncherManifest:
             min_launcher=str(data.get("minLauncher", "0.1.0")),
             server=str(data.get("server", "cobbleworld.net")),
             recommended_ram_mb=int(data.get("recommendedRamMb", 6144)),
+            news_url=str(data.get("newsUrl", "") or DEFAULT_NEWS_URL),
             features=dict(data.get("features", {})),
             links=dict(data.get("links", {})),
             java=dict(data.get("java", {})),
@@ -70,6 +73,7 @@ class PackFile:
     file_size: int
     client_env: str  # "required" | "optional" | "unsupported"
     server_env: str
+    policy: str = "replace"  # "replace" | "keep-edits" | "once"
 
     @property
     def is_optional(self) -> bool:
@@ -106,6 +110,7 @@ class PackManifest:
                     file_size=int(entry.get("fileSize", entry.get("size", 0))),
                     client_env=str(env.get("client", "required")),
                     server_env=str(env.get("server", "required")),
+                    policy=str(entry.get("policy", "replace") or "replace"),
                 )
             )
         return cls(
@@ -199,5 +204,13 @@ def fetch_and_verify_pack_manifest(
         )
 
     paths.cache_dir.mkdir(parents=True, exist_ok=True)
+    # Preserve the previous pack.json before replacing so sync can detect
+    # unmodified keep-edits files and removed obsolete entries.
+    if cached_pack.is_file():
+        prev_pack = paths.cache_dir / "pack.prev.json"
+        try:
+            prev_pack.write_bytes(cached_pack.read_bytes())
+        except Exception:
+            pass
     cached_pack.write_bytes(raw_bytes)
     return PackManifest.from_dict(json.loads(raw_bytes.decode("utf-8")))

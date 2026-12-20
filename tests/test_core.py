@@ -26,11 +26,20 @@ from cobbleworld_linux.constants import (
 )
 from cobbleworld_linux.crypto import verify_minisign
 from cobbleworld_linux.gpu import GpuEnvironmentInfo, apply_gpu_env
-from cobbleworld_linux.installer_core import _is_linux_rule_allowed, maven_coordinate_to_relpath
+from cobbleworld_linux.installer_core import _is_linux_rule_allowed, maven_coordinate_to_relpath, sync_modpack
 from cobbleworld_linux.java_runtime import JavaInfo
 from cobbleworld_linux.launch import build_launch_command, ensure_default_language_option
+from cobbleworld_linux.lowmem import apply_low_memory_mode, filter_low_memory_jvm_args
 from cobbleworld_linux.manifest import PackManifest
 from cobbleworld_linux.mods import list_mods_overview, set_optional_mod_enabled
+from cobbleworld_linux.news import NewsFeed, has_unread_news, mark_news_seen
+from cobbleworld_linux.optimizer import (
+    apply_profile,
+    ensure_default_profiles,
+    get_active_profile_name,
+    list_profiles,
+    restore_original_configs,
+)
 from cobbleworld_linux.paths import resolve_paths, safe_join
 
 
@@ -264,6 +273,173 @@ class TestCore(unittest.TestCase):
         )
         env_amd, _ = apply_gpu_env({}, gpu_mode="dedicated", gpu_info=hybrid_amd)
         self.assertEqual(env_amd["DRI_PRIME"], "1")
+
+    def test_low_memory_mode_and_g1_filter(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = resolve_paths(portable=True, portable_root=Path(tmp))
+            paths.ensure_dirs()
+
+            (paths.game_dir / "options.txt").write_text(
+                "renderDistance:12\nsimulationDistance:8\nlang:es_es\n", encoding="utf-8"
+            )
+            (paths.mods_dir / "DistantHorizons-3.3.3.jar").write_bytes(b"dh")
+            mf = paths.game_dir / "config" / "modernfix-mixins.properties"
+            mf.parent.mkdir(parents=True, exist_ok=True)
+            mf.write_text("# User overrides go here.\n", encoding="utf-8")
+            xaero = paths.game_dir / "config" / "xaero" / "world-map" / "client.cfg"
+            xaero.parent.mkdir(parents=True, exist_ok=True)
+            xaero.write_text("max_loaded_regions = 300\n", encoding="utf-8")
+
+            changes = apply_low_memory_mode(paths)
+            self.assertGreaterEqual(len(changes), 4)
+            opts = (paths.game_dir / "options.txt").read_text(encoding="utf-8")
+            self.assertIn("renderDistance:5", opts)
+            self.assertIn("simulationDistance:5", opts)
+            self.assertTrue((paths.optional_off_dir / "DistantHorizons-3.3.3.jar").is_file())
+            self.assertIn("mixin.perf.dynamic_resources=true", mf.read_text(encoding="utf-8"))
+            self.assertIn("max_loaded_regions = 120", xaero.read_text(encoding="utf-8"))
+
+            filtered = filter_low_memory_jvm_args(
+                [
+                    "-XX:+UseG1GC",
+                    "-XX:G1PeriodicGCInterval=15000",
+                    "-XX:MinHeapFreeRatio=10",
+                    "-XX:MaxHeapFreeRatio=30",
+                ],
+                low_memory=True,
+            )
+            self.assertEqual(filtered, ["-XX:+UseG1GC"])
+
+    def test_sync_policies_and_obsolete_cleanup(self) -> None:
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = resolve_paths(portable=True, portable_root=Path(tmp))
+            paths.ensure_dirs()
+
+            # Existing user files
+            (paths.game_dir / "servers.dat").write_bytes(b"user-servers")
+            cfg = paths.game_dir / "config" / "user.cfg"
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.write_bytes(b"user-edited")
+            obsolete_mod = paths.mods_dir / "old-removed.jar"
+            obsolete_mod.write_bytes(b"old-mod")
+            extra_mod = paths.mods_dir / "my-custom.jar"
+            extra_mod.write_bytes(b"custom")
+
+            # Seed previous sync-state
+            paths.sync_state_file.write_text(
+                json.dumps(
+                    {
+                        "formatVersion": 1,
+                        "packVersion": "1.0.4-beta",
+                        "files": {
+                            "servers.dat": {"policy": "once", "packSha1": hashlib.sha1(b"orig-srv").hexdigest()},
+                            "config/user.cfg": {"policy": "keep-edits", "packSha1": hashlib.sha1(b"orig-cfg").hexdigest()},
+                            "mods/old-removed.jar": {"policy": "replace", "packSha1": hashlib.sha1(b"old-mod").hexdigest()},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            pack = PackManifest.from_dict(
+                {
+                    "formatVersion": 1,
+                    "game": "minecraft",
+                    "versionId": "1.0.8-beta",
+                    "name": "CobbleWorld",
+                    "dependencies": {"minecraft": "1.21.1", "fabric-loader": "0.18.4"},
+                    "files": [
+                        {
+                            "path": "servers.dat",
+                            "hashes": {"sha1": hashlib.sha1(b"new-srv").hexdigest()},
+                            "downloads": [],
+                            "fileSize": 7,
+                            "policy": "once",
+                        },
+                        {
+                            "path": "config/user.cfg",
+                            "hashes": {"sha1": hashlib.sha1(b"new-cfg").hexdigest()},
+                            "downloads": [],
+                            "fileSize": 7,
+                            "policy": "keep-edits",
+                        },
+                    ],
+                }
+            )
+            rep = sync_modpack(paths, pack, repair=False)
+            self.assertEqual(rep.kept_once, 1)
+            self.assertEqual(rep.kept_edits, 1)
+            self.assertEqual(rep.removed, 1)
+            self.assertEqual((paths.game_dir / "servers.dat").read_bytes(), b"user-servers")
+            self.assertEqual(cfg.read_bytes(), b"user-edited")
+            self.assertFalse(obsolete_mod.exists())
+            self.assertTrue(extra_mod.is_file())
+
+    def test_optimizer_profiles_apply_switch_and_restore(self) -> None:
+        import tomllib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = resolve_paths(portable=True, portable_root=Path(tmp))
+            paths.ensure_dirs()
+
+            (paths.game_dir / "options.txt").write_text(
+                "particles:0\nentityShadows:true\nentityDistanceScaling:1.0\nbiomeBlendRadius:3\n",
+                encoding="utf-8",
+            )
+            cfg_dir = paths.game_dir / "config"
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            (cfg_dir / "entity_model_features.json").write_text(
+                json.dumps({"allowedCEM": "ALL", "animationLODDistance": 20, "retainDetailOnLowFps": True}),
+                encoding="utf-8",
+            )
+            (cfg_dir / "particle_core_config.toml").write_text(
+                'version = 1\nbyTypeReductions = {  }\nmaxParticlesPerSheet = 3600\nasynchronousTicking = false\nreduceAllChance = 0.0\n',
+                encoding="utf-8",
+            )
+            xaero = cfg_dir / "xaero" / "world-map" / "client.cfg"
+            xaero.parent.mkdir(parents=True, exist_ok=True)
+            xaero.write_text("max_loaded_regions = 300\n", encoding="utf-8")
+            (paths.mods_dir / "visuality-0.7.7+1.21.jar").write_bytes(b"jar")
+
+            ensure_default_profiles(paths)
+            names = [p.name for p in list_profiles(paths)]
+            self.assertIn("equilibrado", names)
+            self.assertIn("agresivo", names)
+
+            apply_profile(paths, "equilibrado")
+            self.assertEqual(get_active_profile_name(paths), "equilibrado")
+            self.assertTrue((paths.mods_dir / "visuality-0.7.7+1.21.jar").is_file())
+            pc = tomllib.loads((cfg_dir / "particle_core_config.toml").read_text(encoding="utf-8"))
+            self.assertTrue(pc["asynchronousTicking"])
+            self.assertEqual(pc["maxParticlesPerSheet"], 1500)
+
+            apply_profile(paths, "agresivo")
+            self.assertEqual(get_active_profile_name(paths), "agresivo")
+            self.assertTrue((paths.optional_off_dir / "visuality-0.7.7+1.21.jar").is_file())
+            emf = json.loads((cfg_dir / "entity_model_features.json").read_text(encoding="utf-8"))
+            self.assertEqual(emf["allowedCEM"], "OFF")
+
+            restore_original_configs(paths)
+            self.assertIsNone(get_active_profile_name(paths))
+            self.assertTrue((paths.mods_dir / "visuality-0.7.7+1.21.jar").is_file())
+            self.assertIn("max_loaded_regions = 300", xaero.read_text(encoding="utf-8"))
+
+    def test_news_unread_tracking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = resolve_paths(portable=True, portable_root=Path(tmp))
+            paths.ensure_dirs()
+            feed = NewsFeed.from_dict(
+                {
+                    "formatVersion": 1,
+                    "published": 1797746019,
+                    "items": [{"date": "2026-12-20", "title": "Hola", "body": "Prueba", "titleEn": "Hi", "bodyEn": "Test"}],
+                }
+            )
+            self.assertTrue(has_unread_news(paths, feed))
+            mark_news_seen(paths, feed)
+            self.assertFalse(has_unread_news(paths, feed))
 
 
 if __name__ == "__main__":

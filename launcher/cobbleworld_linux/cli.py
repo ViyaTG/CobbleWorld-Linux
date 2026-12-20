@@ -22,8 +22,17 @@ from .installer_core import prepare_full_installation
 from .java_runtime import ensure_java21, find_managed_java21, find_system_java21, install_managed_java21
 from .keyring import detect_keyring, forget_all_accounts
 from .launch import find_latest_crash_report, launch_game
+from .lowmem import get_system_ram_mb
 from .manifest import fetch_and_verify_launcher_manifest, fetch_and_verify_pack_manifest
 from .mods import list_mods_overview, set_optional_mod_enabled
+from .news import fetch_news_feed, has_unread_news, mark_news_seen
+from .optimizer import (
+    apply_profile,
+    ensure_default_profiles,
+    get_active_profile_name,
+    list_profiles,
+    restore_original_configs,
+)
 from .paths import LauncherPaths, resolve_paths
 from .status import ping_minecraft_server
 
@@ -52,7 +61,11 @@ def _cmd_info(paths: LauncherPaths) -> int:
     print(f"  GPUs detectadas:   {gpu_info.summary}")
     print(f"  Modo GPU activo:   {settings.gpu_mode} -> {gpu_label}")
     print(f"  Cuenta Microsoft:  {ms_acc.username if ms_acc else 'no iniciada'}")
-    print(f"  RAM configurada:   {settings.ram_mb} MB")
+    sys_ram = get_system_ram_mb()
+    low_mem_src = "automático" if settings.low_memory is None else "manual"
+    print(f"  RAM configurada:   {settings.ram_mb} MB (RAM sistema: {sys_ram} MB)")
+    print(f"  Modo poca memoria: {'ACTIVO' if settings.effective_low_memory() else 'inactivo'} ({low_mem_src})")
+    print(f"  Perfil FPS activo: {get_active_profile_name(paths) or 'original (sin perfil aplicado)'}")
     print(f"  Aviso Discord:     {get_discord_private_service_notice()}")
     return 0
 
@@ -82,7 +95,8 @@ def _cmd_sync(paths: LauncherPaths, repair: bool) -> int:
     label = "Reparación" if repair else "Sincronización"
     print(
         f"{label} completada: modpack (descargados={pack_rep.downloaded}, verificados={pack_rep.verified}, "
-        f"reparados={pack_rep.repaired}, opcionales_off={pack_rep.skipped_optional}) | "
+        f"reparados={pack_rep.repaired}, keep_edits={pack_rep.kept_edits}, once={pack_rep.kept_once}, "
+        f"eliminados={pack_rep.removed}, opcionales_off={pack_rep.skipped_optional}) | "
         f"Minecraft/Fabric/Assets (descargados={mc_rep.downloaded}, verificados={mc_rep.verified})."
     )
     return 0
@@ -143,6 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("sync", help="Descarga y sincroniza modpack, Minecraft 1.21.1, Fabric y assets.")
     sub.add_parser("repair", help="Verifica integridad de todos los archivos y repara los dañados/faltantes.")
     sub.add_parser("update", help="Comprueba actualizaciones firmadas en launcher.json y actualiza el modpack.")
+    sub.add_parser("news", help="Muestra las novedades oficiales de CobbleWorld (news.json).")
     sub.add_parser("logs", help="Muestra la ruta del último log y crash report.")
 
     play_p = sub.add_parser("play", help="Sincroniza (opcional) y lanza CobbleWorld nativamente en Linux.")
@@ -184,6 +199,17 @@ def build_parser() -> argparse.ArgumentParser:
     wlp.add_argument("mode", choices=["auto", "xwayland", "wayland"])
     gpup = cfg_sub.add_parser("set-gpu", help="Selección de GPU: dedicated (por defecto), auto o integrated.")
     gpup.add_argument("mode", choices=["dedicated", "auto", "integrated"])
+    lmp = cfg_sub.add_parser("set-low-memory", help="Modo de poca memoria (1.1.5): auto, on u off.")
+    lmp.add_argument("mode", choices=["auto", "on", "off"])
+
+    opt_p = sub.add_parser("optimize", help="Perfiles manuales de optimización FPS (equilibrado / agresivo / restaurar).")
+    opt_sub = opt_p.add_subparsers(dest="opt_cmd", required=True)
+    opt_sub.add_parser("list", help="Lista los perfiles de optimización disponibles en optimizer-profiles/.")
+    opt_apply = opt_sub.add_parser("apply", help="Aplica un perfil de optimización (crea respaldo automático antes).")
+    opt_apply.add_argument("profile", help="Nombre del perfil (ej. equilibrado, agresivo) o ruta a archivo .json.")
+    opt_sub.add_parser("restore", help="Restaura la configuración original previa a aplicar perfiles.")
+    opt_init = opt_sub.add_parser("init", help="Genera los archivos de perfil predeterminados en optimizer-profiles/.")
+    opt_init.add_argument("--overwrite", action="store_true", help="Sobrescribe los archivos predeterminados.")
 
     return parser
 
@@ -232,6 +258,58 @@ def main(argv: list[str] | None = None) -> int:
             lm = fetch_and_verify_launcher_manifest(paths, verify_signature=True, allow_cached_fallback=False)
             print(f"Manifiesto verificado: pack={lm.pack_version}, secuencia={lm.sequence}, launcher_win_oficial={lm.update.get('version')}")
             return _cmd_sync(paths, repair=False)
+        if cmd == "news":
+            settings = load_settings(paths.config_file)
+            news_url = None
+            try:
+                lm = fetch_and_verify_launcher_manifest(paths, verify_signature=True, allow_cached_fallback=True)
+                news_url = lm.news_url
+            except Exception:
+                pass
+            feed = fetch_news_feed(paths, news_url=news_url or "", allow_cached_fallback=True)
+            unread = has_unread_news(paths, feed)
+            print(f"Novedades de CobbleWorld ({len(feed.items)} entradas{', NUEVAS' if unread else ''}):")
+            for item in feed.items:
+                print(f"\n[{item.date}] {item.localized_title(settings.language)}")
+                print(f"  {item.localized_body(settings.language)}")
+                if item.url:
+                    print(f"  Enlace: {item.url}")
+            mark_news_seen(paths, feed)
+            return 0
+        if cmd == "optimize":
+            if args.opt_cmd == "init":
+                written = ensure_default_profiles(paths, overwrite=args.overwrite)
+                print(f"Carpeta de perfiles: {paths.optimizer_dir}")
+                for p in written:
+                    print(f"  Creado: {p}")
+                if not written:
+                    print("Los perfiles predeterminados ya existían (usa --overwrite para regenerarlos).")
+                return 0
+            if args.opt_cmd == "list":
+                profs = list_profiles(paths)
+                active = get_active_profile_name(paths)
+                print(f"Carpeta de perfiles: {paths.optimizer_dir}")
+                print(f"Estado actual: {active or 'original (sin perfil aplicado)'}\n")
+                for prof in profs:
+                    mark = " [ACTIVO]" if prof.is_active else ""
+                    print(f"- {prof.name}{mark}: {prof.title}")
+                    print(f"  Archivo: {prof.path}")
+                    if prof.description:
+                        print(f"  {prof.description}")
+                return 0
+            if args.opt_cmd == "apply":
+                changes = apply_profile(paths, args.profile)
+                print(f"Perfil '{args.profile}' aplicado ({len(changes)} ajustes):")
+                for ch in changes:
+                    print(f"  - {ch}")
+                print("Usa 'cobbleworld-linux optimize restore' si quieres volver a la configuración original.")
+                return 0
+            if args.opt_cmd == "restore":
+                changes = restore_original_configs(paths)
+                print("Restauración completada:")
+                for ch in changes:
+                    print(f"  - {ch}")
+                return 0
         if cmd == "logs":
             print(f"Log del juego: {paths.game_log_file} ({'existe' if paths.game_log_file.is_file() else 'aún no generado'})")
             crash = find_latest_crash_report(paths)
@@ -344,6 +422,14 @@ def main(argv: list[str] | None = None) -> int:
                 save_settings(paths.config_file, settings)
                 _, label = apply_gpu_env({}, gpu_mode=settings.gpu_mode)
                 print(f"Modo GPU guardado: {settings.gpu_mode} ({label})")
+                return 0
+            if args.cfg_cmd == "set-low-memory":
+                settings.low_memory = None if args.mode == "auto" else (args.mode == "on")
+                save_settings(paths.config_file, settings)
+                print(
+                    f"Modo de poca memoria guardado: {args.mode} "
+                    f"(efectivo: {'ACTIVO' if settings.effective_low_memory() else 'inactivo'})."
+                )
                 return 0
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)

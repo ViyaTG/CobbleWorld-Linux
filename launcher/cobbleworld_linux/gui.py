@@ -21,8 +21,17 @@ from .installer_core import prepare_full_installation
 from .java_runtime import ensure_java21, find_managed_java21, find_system_java21, install_managed_java21
 from .keyring import detect_keyring, forget_all_accounts
 from .launch import find_latest_crash_report, launch_game, open_path_in_desktop
+from .lowmem import get_system_ram_mb, should_auto_enable_low_memory
 from .manifest import LauncherManifest, PackManifest, fetch_and_verify_launcher_manifest, fetch_and_verify_pack_manifest
 from .mods import list_mods_overview, set_optional_mod_enabled
+from .news import NewsFeed, fetch_news_feed, has_unread_news, mark_news_seen
+from .optimizer import (
+    OptimizerProfileInfo,
+    apply_profile,
+    get_active_profile_name,
+    list_profiles,
+    restore_original_configs,
+)
 from .paths import LauncherPaths
 from .status import ping_minecraft_server
 
@@ -112,6 +121,8 @@ def launch_gui(paths: LauncherPaths) -> int:
             self.settings: LauncherSettings = load_settings(paths.config_file)
             self.launcher_manifest: LauncherManifest | None = None
             self.pack_manifest: PackManifest | None = None
+            self.news_feed: NewsFeed | None = None
+            self.optimizer_profiles: list[OptimizerProfileInfo] = []
             self.busy = False
 
             root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -142,8 +153,10 @@ def launch_gui(paths: LauncherPaths) -> int:
             root.pack_start(self.notebook, True, True, 0)
 
             self._build_play_tab()
+            self._build_news_tab()
             self._build_mods_tab()
             self._build_settings_tab()
+            self.notebook.connect("switch-page", self._on_switch_page)
 
             # Footer progress
             self.progress_bar = Gtk.ProgressBar()
@@ -228,6 +241,28 @@ def launch_gui(paths: LauncherPaths) -> int:
 
             self.notebook.append_page(box, Gtk.Label(label="Jugar"))
 
+        def _build_news_tab(self) -> None:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.set_border_width(12)
+
+            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.news_header_label = Gtk.Label(label="Cargando novedades oficiales de CobbleWorld...")
+            self.news_header_label.set_xalign(0.0)
+            top.pack_start(self.news_header_label, True, True, 0)
+            btn_refresh = Gtk.Button(label="Actualizar novedades")
+            btn_refresh.connect("clicked", lambda _w: self._load_news_async(force_online=True))
+            top.pack_end(btn_refresh, False, False, 0)
+            box.pack_start(top, False, False, 0)
+
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_vexpand(True)
+            self.news_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            scroll.add(self.news_list_box)
+            box.pack_start(scroll, True, True, 0)
+
+            self.news_tab_label = Gtk.Label(label="Novedades")
+            self.news_page_index = self.notebook.append_page(box, self.news_tab_label)
+
         def _build_mods_tab(self) -> None:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
             box.set_border_width(12)
@@ -276,7 +311,61 @@ def launch_gui(paths: LauncherPaths) -> int:
                 ),
             )
             ram_card.pack_start(self.ram_scale, False, False, 0)
+
+            sys_ram_mb = get_system_ram_mb()
+            sys_ram_gb = sys_ram_mb / 1024.0 if sys_ram_mb else 0.0
+            self.chk_low_memory = Gtk.CheckButton(
+                label="Modo de poca memoria (distancia 5, Distant Horizons off, mapa Xaero 120 regiones)"
+            )
+            self.chk_low_memory.set_active(self.settings.effective_low_memory())
+            ram_card.pack_start(self.chk_low_memory, False, False, 0)
+            if should_auto_enable_low_memory():
+                lm_hint = f"Detectado {sys_ram_gb:.1f} GB de RAM: activado automáticamente (PCs de 8 GB o menos)."
+            elif sys_ram_mb:
+                lm_hint = f"RAM del sistema detectada: {sys_ram_gb:.1f} GB (desactivado por defecto; puedes activarlo manualmente)."
+            else:
+                lm_hint = "Ajuste de Launcher 1.1.5 para PCs con 8 GB de RAM o menos."
+            low_mem_note = Gtk.Label(label=lm_hint)
+            low_mem_note.set_xalign(0.0)
+            low_mem_note.set_line_wrap(True)
+            low_mem_note.get_style_context().add_class("muted-label")
+            ram_card.pack_start(low_mem_note, False, False, 0)
             box.pack_start(ram_card, False, False, 0)
+
+            # FPS Optimizer Profiles card
+            opt_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            opt_card.get_style_context().add_class("card")
+            opt_hdr = Gtk.Label(label="Perfiles de optimización FPS (100% cliente, activación manual)")
+            opt_hdr.set_xalign(0.0)
+            opt_card.pack_start(opt_hdr, False, False, 0)
+
+            self.opt_status_label = Gtk.Label(label="Perfil activo: comprobando...")
+            self.opt_status_label.set_xalign(0.0)
+            self.opt_status_label.get_style_context().add_class("muted-label")
+            opt_card.pack_start(self.opt_status_label, False, False, 0)
+
+            opt_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            opt_row.pack_start(Gtk.Label(label="Perfil:"), False, False, 0)
+            self.opt_combo = Gtk.ComboBoxText()
+            self.opt_combo.connect("changed", self._on_optimizer_selection_changed)
+            opt_row.pack_start(self.opt_combo, True, True, 0)
+            btn_opt_apply = Gtk.Button(label="Aplicar perfil")
+            btn_opt_apply.connect("clicked", self._on_apply_optimizer_profile)
+            btn_opt_restore = Gtk.Button(label="Restaurar originales")
+            btn_opt_restore.connect("clicked", self._on_restore_optimizer_profile)
+            btn_opt_dir = Gtk.Button(label="Abrir carpeta perfiles")
+            btn_opt_dir.connect("clicked", lambda _w: open_path_in_desktop(paths.optimizer_dir))
+            for b in (btn_opt_apply, btn_opt_restore, btn_opt_dir):
+                opt_row.pack_start(b, False, False, 0)
+            opt_card.pack_start(opt_row, False, False, 0)
+
+            self.opt_desc_label = Gtk.Label(label="")
+            self.opt_desc_label.set_xalign(0.0)
+            self.opt_desc_label.set_line_wrap(True)
+            self.opt_desc_label.get_style_context().add_class("muted-label")
+            opt_card.pack_start(self.opt_desc_label, False, False, 0)
+            box.pack_start(opt_card, False, False, 0)
+            self._populate_optimizer_profiles()
 
             # Java & JVM args
             java_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -432,9 +521,11 @@ def launch_gui(paths: LauncherPaths) -> int:
                     )
                     self._append_log(f"Manifiesto verificado correctamente: pack {pack.version_id} (seq {lm.sequence}).")
                     GLib.idle_add(self._populate_mods)
+                    self._load_news_async(force_online=False)
                 except Exception as exc:
                     GLib.idle_add(self.pack_info_label.set_text, f"No se pudo verificar el manifiesto: {exc}")
                     self._append_log(f"Aviso manifiesto: {exc}")
+                    self._load_news_async(force_online=False)
 
             threading.Thread(target=_worker, daemon=True).start()
 
@@ -462,6 +553,105 @@ def launch_gui(paths: LauncherPaths) -> int:
             else:
                 self.extra_mods_label.set_text("No se detectaron mods extra del usuario en mods/.")
             self.mods_list_box.show_all()
+
+        def _load_news_async(self, force_online: bool = False) -> None:
+            def _worker() -> None:
+                try:
+                    url = self.launcher_manifest.news_url if self.launcher_manifest else ""
+                    feed = fetch_news_feed(paths, news_url=url, allow_cached_fallback=not force_online)
+                    self.news_feed = feed
+                    GLib.idle_add(self._populate_news, feed)
+                except Exception as exc:
+                    GLib.idle_add(self.news_header_label.set_text, f"No se pudieron cargar las novedades: {exc}")
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _populate_news(self, feed: NewsFeed) -> None:
+            for child in self.news_list_box.get_children():
+                self.news_list_box.remove(child)
+            unread = has_unread_news(paths, feed)
+            self.news_tab_label.set_text("Novedades ●" if unread else "Novedades")
+            self.news_header_label.set_text(f"Novedades oficiales de CobbleWorld ({len(feed.items)} publicaciones)")
+            for item in feed.items:
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                card.get_style_context().add_class("card")
+                title_lbl = Gtk.Label()
+                title_lbl.set_markup(
+                    f"<b>{GLib.markup_escape_text(item.localized_title(self.settings.language))}</b>  "
+                    f"<span foreground='#94A3B8'>({GLib.markup_escape_text(item.date)})</span>"
+                )
+                title_lbl.set_xalign(0.0)
+                title_lbl.set_line_wrap(True)
+                card.pack_start(title_lbl, False, False, 0)
+
+                body_lbl = Gtk.Label(label=item.localized_body(self.settings.language))
+                body_lbl.set_xalign(0.0)
+                body_lbl.set_line_wrap(True)
+                card.pack_start(body_lbl, False, False, 0)
+
+                if item.url:
+                    link_btn = Gtk.LinkButton.new_with_label(item.url, item.url)
+                    link_btn.set_halign(Gtk.Align.START)
+                    card.pack_start(link_btn, False, False, 0)
+                self.news_list_box.pack_start(card, False, False, 0)
+            self.news_list_box.show_all()
+
+        def _on_switch_page(self, _notebook: Gtk.Notebook, _page: Gtk.Widget, page_num: int) -> None:
+            if page_num == self.news_page_index and self.news_feed is not None:
+                mark_news_seen(paths, self.news_feed)
+                self.news_tab_label.set_text("Novedades")
+
+        def _populate_optimizer_profiles(self) -> None:
+            self.optimizer_profiles = list_profiles(paths)
+            active = get_active_profile_name(paths)
+            self.opt_status_label.set_text(
+                f"Estado actual: perfil '{active}' activo" if active else "Estado actual: configuración original (sin perfil aplicado)"
+            )
+            self.opt_combo.remove_all()
+            for prof in self.optimizer_profiles:
+                self.opt_combo.append(prof.name, f"{prof.title} ({prof.path.name})")
+            if active:
+                self.opt_combo.set_active_id(active)
+            elif self.optimizer_profiles:
+                self.opt_combo.set_active(0)
+            self._on_optimizer_selection_changed(self.opt_combo)
+
+        def _on_optimizer_selection_changed(self, combo: Gtk.ComboBoxText) -> None:
+            sel = combo.get_active_id()
+            prof = next((p for p in self.optimizer_profiles if p.name == sel), None)
+            if prof:
+                self.opt_desc_label.set_text(f"{prof.description}\nArchivo editable: {prof.path}")
+            else:
+                self.opt_desc_label.set_text("")
+
+        def _on_apply_optimizer_profile(self, _widget: Gtk.Button) -> None:
+            sel = self.opt_combo.get_active_id()
+            if not sel:
+                return
+            try:
+                changes = apply_profile(paths, sel)
+                self.settings = load_settings(paths.config_file)
+                self.jvm_args_entry.set_text(self.settings.extra_jvm_args)
+                self._populate_optimizer_profiles()
+                self._populate_mods()
+                self._append_log(f"Perfil de optimización '{sel}' aplicado ({len(changes)} ajustes).")
+                self._set_progress(f"Perfil '{sel}' aplicado.", 1.0)
+            except Exception as exc:
+                self._append_log(f"Error aplicando perfil '{sel}': {exc}")
+                self._set_progress(f"Error: {exc}", 0.0)
+
+        def _on_restore_optimizer_profile(self, _widget: Gtk.Button) -> None:
+            try:
+                changes = restore_original_configs(paths)
+                self.settings = load_settings(paths.config_file)
+                self.jvm_args_entry.set_text(self.settings.extra_jvm_args)
+                self._populate_optimizer_profiles()
+                self._populate_mods()
+                self._append_log(f"Configuración original restaurada ({len(changes)} cambios).")
+                self._set_progress("Configuración original restaurada.", 1.0)
+            except Exception as exc:
+                self._append_log(f"Error restaurando configuración: {exc}")
+                self._set_progress(f"Error: {exc}", 0.0)
 
         # ---- Callbacks ----
         def _on_toggle_optional_mod(self, widget: Gtk.CheckButton, filename: str) -> None:
@@ -519,6 +709,7 @@ def launch_gui(paths: LauncherPaths) -> int:
                 self.settings.custom_java_path = self.java_path_entry.get_text().strip()
                 self.settings.wayland_mode = self.wayland_combo.get_active_id() or "auto"
                 self.settings.gpu_mode = self.gpu_combo.get_active_id() or "dedicated"
+                self.settings.low_memory = self.chk_low_memory.get_active()
                 self.settings.auto_join_server = self.chk_auto_join.get_active()
                 self.settings.close_on_play = self.chk_close_play.get_active()
                 self.settings.offline_username = self.offline_entry.get_text().strip()
@@ -566,7 +757,8 @@ def launch_gui(paths: LauncherPaths) -> int:
                     )
                     self._append_log(
                         f"{'Reparación' if repair else 'Sincronización'} finalizada: "
-                        f"modpack(dl={pack_rep.downloaded}, ok={pack_rep.verified}), "
+                        f"modpack(dl={pack_rep.downloaded}, ok={pack_rep.verified}, "
+                        f"keep_edits={pack_rep.kept_edits}, once={pack_rep.kept_once}, del={pack_rep.removed}), "
                         f"mc/fabric(dl={mc_rep.downloaded}, ok={mc_rep.verified})."
                     )
                     GLib.idle_add(self._populate_mods)

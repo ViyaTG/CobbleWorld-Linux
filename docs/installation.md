@@ -155,3 +155,7 @@ The launcher installs its command to `~/.local/bin/cobbleworld-linux`. You can e
 ### Window, mouse, or graphics glitches on Wayland
 
 Open **Ajustes y reparación**, change **Sesión gráfica Linux** from `auto` to `xwayland`, click **Guardar ajustes**, and launch the game again.
+
+### Unstable FPS or stutters on multiplayer servers
+
+Open **Ajustes y reparación** and test the built-in client-side optimization presets (`equilibrado` or `agresivo`), or enable **Modo de poca memoria** if your PC has 8 GB of RAM or less. See the [FPS Optimization Profiles guide](optimization.md) for the exact settings changed by each profile.

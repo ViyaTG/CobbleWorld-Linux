@@ -16,6 +16,7 @@ from .constants import (
     MAX_RAM_MB,
     MIN_RAM_MB,
 )
+from .lowmem import should_auto_enable_low_memory
 
 
 @dataclass
@@ -31,11 +32,18 @@ class LauncherSettings:
     ms_client_id: str = DEFAULT_MS_CLIENT_ID
     wayland_mode: str = "auto"  # "auto" | "xwayland" | "wayland"
     gpu_mode: str = "dedicated"  # "dedicated" | "auto" | "integrated"
+    low_memory: bool | None = None  # None = auto (<=8 GB RAM)
     extra_metadata: dict[str, str] = field(default_factory=dict)
+
+    def effective_low_memory(self) -> bool:
+        if self.low_memory is None:
+            return should_auto_enable_low_memory()
+        return bool(self.low_memory)
 
     def to_dict(self) -> dict:
         data = asdict(self)
         data["closeOnPlay"] = self.close_on_play
+        data["lowMemory"] = self.effective_low_memory()
         return data
 
     @classmethod
@@ -43,6 +51,8 @@ class LauncherSettings:
         close_on_play = raw.get("close_on_play", raw.get("closeOnPlay", False))
         ram = int(raw.get("ram_mb", DEFAULT_RAM_MB))
         ram = max(MIN_RAM_MB, min(MAX_RAM_MB, ram))
+        low_mem_raw = raw.get("low_memory", raw.get("lowMemory", None))
+        low_mem = None if low_mem_raw is None else bool(low_mem_raw)
         return cls(
             ram_mb=ram,
             extra_jvm_args=str(raw.get("extra_jvm_args", "")),
@@ -55,6 +65,7 @@ class LauncherSettings:
             ms_client_id=str(raw.get("ms_client_id", DEFAULT_MS_CLIENT_ID)) or DEFAULT_MS_CLIENT_ID,
             wayland_mode=str(raw.get("wayland_mode", "auto")),
             gpu_mode=str(raw.get("gpu_mode", "dedicated")),
+            low_memory=low_mem,
             extra_metadata=dict(raw.get("extra_metadata", {})),
         )
 

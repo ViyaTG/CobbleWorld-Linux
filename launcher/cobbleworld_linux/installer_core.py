@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 from .constants import ALLOWED_HTTPS_HOSTS, HTTP_USER_AGENT, MC_RESOURCES_BASE_URL
-from .crypto import verify_file_hashes
+from .crypto import file_hash, verify_file_hashes
 from .manifest import LauncherManifest, PackFile, PackManifest
 from .paths import LauncherPaths, safe_join
 
@@ -26,11 +26,53 @@ class SyncReport:
     verified: int = 0
     skipped_optional: int = 0
     repaired: int = 0
+    kept_edits: int = 0
+    kept_once: int = 0
+    removed: int = 0
     failed: list[str] | None = None
 
     def __post_init__(self) -> None:
         if self.failed is None:
             self.failed = []
+
+
+def _load_sync_state(paths: LauncherPaths) -> dict[str, dict]:
+    """Load previous managed file state from sync-state.json (or bootstrap from pack.prev.json)."""
+    if paths.sync_state_file.is_file():
+        try:
+            raw = json.loads(paths.sync_state_file.read_text(encoding="utf-8"))
+            files = raw.get("files")
+            if isinstance(files, dict):
+                return files
+        except Exception:
+            pass
+
+    prev_pack = paths.cache_dir / "pack.prev.json"
+    if prev_pack.is_file():
+        try:
+            raw = json.loads(prev_pack.read_text(encoding="utf-8"))
+            seeded: dict[str, dict] = {}
+            for entry in raw.get("files", []):
+                rel = str(entry.get("path", "")).replace("\\", "/")
+                if not rel:
+                    continue
+                hashes = entry.get("hashes") or {}
+                seeded[rel] = {
+                    "policy": str(entry.get("policy", "replace") or "replace"),
+                    "packSha1": str(hashes.get("sha1", "")).lower(),
+                }
+            return seeded
+        except Exception:
+            pass
+    return {}
+
+
+def _save_sync_state(paths: LauncherPaths, pack_version: str, files_state: dict[str, dict]) -> None:
+    paths.cache_dir.mkdir(parents=True, exist_ok=True)
+    tmp = paths.sync_state_file.with_suffix(".json.tmp")
+    payload = {"formatVersion": 1, "packVersion": pack_version, "files": files_state}
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(paths.sync_state_file)
 
 
 def _validate_download_url(url: str) -> None:
@@ -129,17 +171,26 @@ def sync_modpack(
     max_workers: int = 8,
     on_progress: ProgressCallback | None = None,
 ) -> SyncReport:
-    """Synchronize all client-supported files from pack.json (verifying SHA-512/SHA-1)."""
+    """Synchronize client-supported files from pack.json respecting replace/keep-edits/once policies."""
     paths.ensure_dirs()
     report = SyncReport()
-    tasks: list[tuple[PackFile, Path]] = []
+    tasks: list[tuple[PackFile, Path, str]] = []
+
+    prev_state = _load_sync_state(paths)
+    next_state: dict[str, dict] = {}
 
     client_files = [pf for pf in pack.files if pf.is_client_supported]
+    current_paths: set[str] = set()
     total = len(client_files)
 
     for idx, pf in enumerate(client_files):
         norm = pf.path.replace("\\", "/")
+        current_paths.add(norm)
         dest = safe_join(paths.game_dir, norm)
+        policy = pf.policy if pf.policy in ("replace", "keep-edits", "once") else "replace"
+        pack_sha1 = (pf.hashes.get("sha1") or "").lower()
+        prev_entry = prev_state.get(norm) or {}
+        prev_pack_sha1 = str(prev_entry.get("packSha1", "")).lower()
 
         # If an optional mod was parked in optional-off/, keep it parked and verify it there
         if pf.is_optional and norm.startswith("mods/"):
@@ -148,6 +199,11 @@ def sync_modpack(
                 if verify_file_hashes(parked, pf.hashes):
                     report.skipped_optional += 1
                     report.verified += 1
+                    next_state[norm] = {
+                        "policy": policy,
+                        "packSha1": pack_sha1,
+                        "parked": True,
+                    }
                     continue
                 else:
                     # Corrupted parked copy: re-download into optional-off/ so it stays disabled
@@ -156,49 +212,132 @@ def sync_modpack(
         needs_download = False
         if not dest.is_file():
             needs_download = True
+        elif policy == "once":
+            # Never overwrite an existing 'once' file (e.g. servers.dat), even on repair
+            report.kept_once += 1
+            report.verified += 1
+            next_state[norm] = {
+                "policy": policy,
+                "packSha1": pack_sha1,
+            }
+        elif policy == "keep-edits" and not repair:
+            if pf.hashes and verify_file_hashes(dest, pf.hashes):
+                # Already matches the new pack version
+                report.verified += 1
+                next_state[norm] = {
+                    "policy": policy,
+                    "packSha1": pack_sha1,
+                }
+            else:
+                # Check if user edited the file compared to the previously synced pack hash
+                disk_sha1 = file_hash(dest, "sha1").lower()
+                if prev_pack_sha1 and disk_sha1 == prev_pack_sha1:
+                    # User did not edit it, and the pack released an update -> apply update!
+                    needs_download = True
+                elif not prev_pack_sha1 and not prev_state:
+                    # Legacy install without prior state: preserve local edits only if we have state,
+                    # otherwise check if file matches current pack (already checked above -> different).
+                    # Be conservative and keep user's existing config file!
+                    report.kept_edits += 1
+                    report.verified += 1
+                    next_state[norm] = {
+                        "policy": policy,
+                        "packSha1": pack_sha1,
+                        "userEdited": True,
+                    }
+                else:
+                    # Disk differs from both previous pack and new pack -> preserve user's edits!
+                    report.kept_edits += 1
+                    report.verified += 1
+                    next_state[norm] = {
+                        "policy": policy,
+                        "packSha1": pack_sha1,
+                        "userEdited": True,
+                    }
         elif repair or pf.hashes:
             if not verify_file_hashes(dest, pf.hashes):
                 needs_download = True
                 report.repaired += 1
             else:
                 report.verified += 1
+                next_state[norm] = {
+                    "policy": policy,
+                    "packSha1": pack_sha1,
+                }
         else:
             report.verified += 1
+            next_state[norm] = {
+                "policy": policy,
+                "packSha1": pack_sha1,
+            }
 
         if needs_download:
-            tasks.append((pf, dest))
+            tasks.append((pf, dest, norm))
 
         if on_progress and (idx % 25 == 0 or idx == total - 1):
             on_progress(f"Comprobando archivos del modpack ({idx + 1}/{total})...", 0.05 + 0.25 * (idx + 1) / max(1, total))
 
-    if not tasks:
-        if on_progress:
-            on_progress("Modpack verificado y al día.", 0.35)
-        return report
+    if tasks:
+        done = 0
+        total_dl = len(tasks)
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = {
+                pool.submit(download_file_verified, pf.downloads, dest, pf.hashes, pf.file_size): (pf, dest, norm)
+                for pf, dest, norm in tasks
+            }
+            for fut in as_completed(futures):
+                pf, dest, norm = futures[fut]
+                try:
+                    fut.result()
+                    report.downloaded += 1
+                    next_state[norm] = {
+                        "policy": pf.policy if pf.policy in ("replace", "keep-edits", "once") else "replace",
+                        "packSha1": (pf.hashes.get("sha1") or "").lower(),
+                        "parked": dest.parent == paths.optional_off_dir,
+                    }
+                except Exception as exc:
+                    report.failed.append(f"{norm}: {exc}")
+                done += 1
+                if on_progress:
+                    on_progress(
+                        f"Descargando modpack ({done}/{total_dl}): {Path(norm).name}",
+                        0.30 + 0.35 * (done / max(1, total_dl)),
+                    )
 
-    done = 0
-    total_dl = len(tasks)
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = {
-            pool.submit(download_file_verified, pf.downloads, dest, pf.hashes, pf.file_size): pf.path
-            for pf, dest in tasks
-        }
-        for fut in as_completed(futures):
-            rel = futures[fut]
+        if report.failed:
+            raise RuntimeError(f"Fallaron {len(report.failed)} archivos del modpack. Ejemplo: {report.failed[0]}")
+
+    # Clean up files that were previously managed by the pack and removed in the new version
+    obsolete = sorted(set(prev_state.keys()) - current_paths)
+    for rel in obsolete:
+        old_info = prev_state.get(rel) or {}
+        old_policy = str(old_info.get("policy", "replace"))
+        old_sha1 = str(old_info.get("packSha1", "")).lower()
+        if old_policy == "once":
+            continue
+        try:
+            target = safe_join(paths.game_dir, rel)
+        except ValueError:
+            continue
+        candidates = [target]
+        if rel.startswith("mods/"):
+            candidates.append(safe_join(paths.optional_off_dir, Path(rel).name))
+        for cand in candidates:
+            if not cand.is_file():
+                continue
+            if old_policy == "keep-edits" and old_sha1:
+                if file_hash(cand, "sha1").lower() != old_sha1:
+                    # Keep user-edited config even if dropped from pack
+                    continue
             try:
-                fut.result()
-                report.downloaded += 1
-            except Exception as exc:
-                report.failed.append(f"{rel}: {exc}")
-            done += 1
-            if on_progress:
-                on_progress(
-                    f"Descargando modpack ({done}/{total_dl}): {Path(rel).name}",
-                    0.30 + 0.35 * (done / max(1, total_dl)),
-                )
+                cand.unlink()
+                report.removed += 1
+            except OSError:
+                pass
 
-    if report.failed:
-        raise RuntimeError(f"Fallaron {len(report.failed)} archivos del modpack. Ejemplo: {report.failed[0]}")
+    _save_sync_state(paths, pack.version_id, next_state)
+    if not tasks and on_progress:
+        on_progress("Modpack verificado y al día.", 0.35)
     return report
 
 

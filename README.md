@@ -11,10 +11,12 @@ It runs Minecraft natively on Linux with a Linux Java 21 runtime and Linux LWJGL
 ## Features
 
 - **Signed manifest verification:** Fetches `launcher.json` and verifies its Minisign (Ed25519 / BLAKE2b-512) signature, expiration timestamp, anti-rollback sequence number, and `pack.json` SHA-256 hash.
-- **Modpack sync and repair:** Downloads and verifies modpack files (SHA-512 / SHA-1), Minecraft `1.21.1`, Fabric Loader `0.18.4`, Linux natives, and Mojang assets. Repair mode re-checks every file and re-downloads anything missing or damaged.
+- **Modpack sync and repair:** Incrementally downloads and verifies only new or changed modpack files (SHA-512 / SHA-1), respects `replace`, `keep-edits`, and `once` file policies, removes obsolete files dropped by newer pack versions, and installs Minecraft `1.21.1`, Fabric Loader `0.18.4`, Linux natives, and Mojang assets. Repair mode re-checks every file and re-downloads anything missing or damaged.
 - **Managed Java 21 for Linux:** Detects an existing Java 21 installation or downloads and verifies Eclipse Adoptium Temurin 21 JRE for Linux (`x64` / `aarch64`), with support for a custom Java path.
 - **Optional mods management:** Toggles optional modpack mods by moving them between `mods/` and `optional-off/`, leaving user-added mods untouched.
-- **Memory and JVM settings:** Configures game RAM (default `6144 MB`) and validates extra GC flags while stripping conflicting Java environment variables before launch.
+- **Memory, Low Memory Mode, and JVM settings:** Configures game RAM (default `6144 MB`), supports Low Memory Mode (auto-enabled on PCs with 8 GB RAM or less: caps render/simulation distance to `5`, disables Distant Horizons, limits Xaero's World Map to `120` regions, enables ModernFix dynamic resources, and filters stutter-prone G1GC flags), and validates extra GC flags while stripping conflicting Java environment variables before launch.
+- **FPS optimization profiles (client-side):** Ships two editable JSON presets (`equilibrado` and `agresivo`) that you can activate, switch between, or revert manually with automatic backup. See [docs/optimization.md](docs/optimization.md) for exact setting changes and expected results.
+- **Official news feed:** Fetches `news.json` with unread tracking in the desktop GUI (**Novedades** tab) and CLI (`cobbleworld-linux news`).
 - **Microsoft and offline accounts:** Supports Microsoft OAuth2 PKCE login stored in the system keyring via `secret-tool` (libsecret), plus local offline profiles. Never stores tokens in plaintext files.
 - **Server status and logs:** Queries `cobbleworld.net` using the Minecraft Server List Ping protocol, writes game output to `launcher-game.log`, and locates crash reports.
 - **Installed and portable modes:** Installs per-user under XDG directories (no root required) or runs self-contained from a single folder.
@@ -118,17 +120,24 @@ Or use the CLI directly:
 ```bash
 cobbleworld-linux info                         # Show paths, mode, keyring, and Java 21 status
 cobbleworld-linux status                       # Ping cobbleworld.net
+cobbleworld-linux news                         # Show official CobbleWorld news
 cobbleworld-linux auth login-microsoft         # Sign in with Microsoft (OAuth2 PKCE)
 cobbleworld-linux auth status                  # Check active session and keyring status
 cobbleworld-linux auth set-offline PlayerName  # Configure a local offline profile
 cobbleworld-linux java install                 # Download Adoptium Temurin 21 JRE for Linux
-cobbleworld-linux sync                         # Download or update modpack, Minecraft, Fabric, and assets
+cobbleworld-linux sync                         # Incrementally download or update modpack, Minecraft, Fabric, and assets
+cobbleworld-linux update                       # Check signed manifest and apply incremental modpack updates
 cobbleworld-linux repair                       # Verify hashes and re-download missing or broken files
 cobbleworld-linux mods list                    # List required, optional, and user-added mods
 cobbleworld-linux mods disable <mod.jar>       # Disable an optional mod
 cobbleworld-linux mods enable <mod.jar>        # Re-enable an optional mod
+cobbleworld-linux optimize list                # List client-side FPS optimization profiles
+cobbleworld-linux optimize apply equilibrado   # Apply the balanced FPS profile (with automatic backup)
+cobbleworld-linux optimize apply agresivo      # Switch cleanly to the aggressive FPS profile
+cobbleworld-linux optimize restore             # Restore original configs, optional mods, and JVM args
 cobbleworld-linux config show                  # Print current settings
 cobbleworld-linux config set-ram 6144          # Set game memory in MB (2048-32768)
+cobbleworld-linux config set-low-memory auto   # Low Memory Mode: auto (<=8 GB), on, or off
 cobbleworld-linux config set-jvm "-XX:+UseZGC" # Set validated extra GC flags
 cobbleworld-linux config set-java /path/java   # Use a custom Java 21 binary ("" for auto)
 cobbleworld-linux config set-wayland auto      # Choose graphics mode: auto, xwayland, or wayland
@@ -168,7 +177,7 @@ CobbleWorld-Linux/
 └── docs/               # Technical documentation (EN / ES)
 ```
 
-For details on modules, data flow, and security checks, see [docs/architecture.md](docs/architecture.md).
+For details on modules, data flow, and security checks, see [docs/architecture.md](docs/architecture.md). For FPS tuning presets and exact config changes, see [docs/optimization.md](docs/optimization.md).
 
 ## Contributing
 
