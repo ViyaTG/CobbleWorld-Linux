@@ -213,7 +213,7 @@ def launch_game(
     ensure_default_language_option(paths, settings.language)
     low_mem_changes: list[str] = []
     if settings.effective_low_memory():
-        low_mem_changes = apply_low_memory_mode(paths)
+        low_mem_changes = apply_low_memory_mode(paths, pack=pack)
     cmd, env = build_launch_command(paths, settings, java_info, account, pack, launcher_manifest)
 
     # Open log file with sanitized header (never log accessToken!)

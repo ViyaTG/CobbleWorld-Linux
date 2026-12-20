@@ -6,6 +6,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+from .lowmem import mark_heavy_mod_user_override
 from .manifest import PackManifest
 from .paths import LauncherPaths, safe_join
 
@@ -17,6 +18,8 @@ class OptionalModStatus:
     enabled: bool
     installed: bool
     hashes: dict[str, str]
+    optional_id: str = ""
+    optional_perf: str = ""
 
 
 @dataclass
@@ -52,6 +55,8 @@ def list_mods_overview(paths: LauncherPaths, pack: PackManifest) -> ModsOverview
                     enabled=enabled,
                     installed=installed,
                     hashes=pf.hashes,
+                    optional_id=pf.optional_id,
+                    optional_perf=pf.optional_perf,
                 )
             )
         else:
@@ -90,6 +95,8 @@ def set_optional_mod_enabled(
     parked = safe_join(paths.optional_off_dir, target.filename)
 
     if enabled:
+        if target.optional_perf.lower() == "heavy":
+            mark_heavy_mod_user_override(paths, target.optional_id or target.filename)
         if active.is_file():
             return True, f"Opcional {target.filename} ya estaba activado."
         if parked.is_file():

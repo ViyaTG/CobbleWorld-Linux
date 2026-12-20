@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import platform
+import shutil
+import time
 import urllib.parse
 import urllib.request
 import zipfile
@@ -27,6 +29,7 @@ class SyncReport:
     skipped_optional: int = 0
     repaired: int = 0
     kept_edits: int = 0
+    backed_up_edits: int = 0
     kept_once: int = 0
     removed: int = 0
     failed: list[str] | None = None
@@ -34,6 +37,15 @@ class SyncReport:
     def __post_init__(self) -> None:
         if self.failed is None:
             self.failed = []
+
+
+def _backup_user_edited_file(dest: Path) -> Path:
+    """Create a sibling .bak copy of a player-edited keep-edits file before applying a pack update."""
+    bak = dest.with_name(f"{dest.name}.bak")
+    if bak.exists():
+        bak = dest.with_name(f"{dest.name}.{int(time.time())}.bak")
+    shutil.copy2(dest, bak)
+    return bak
 
 
 def _load_sync_state(paths: LauncherPaths) -> dict[str, dict]:
@@ -228,32 +240,24 @@ def sync_modpack(
                     "policy": policy,
                     "packSha1": pack_sha1,
                 }
+            elif prev_pack_sha1 and pack_sha1 and pack_sha1 == prev_pack_sha1:
+                # Pack's copy has NOT changed since the last install: keep the player's local edits.
+                report.kept_edits += 1
+                report.verified += 1
+                next_state[norm] = {
+                    "policy": policy,
+                    "packSha1": pack_sha1,
+                    "userEdited": True,
+                }
             else:
-                # Check if user edited the file compared to the previously synced pack hash
+                # Pack's copy changed since the last install (or file was newly introduced in the pack).
+                # If the player had local edits, back them up first and install the new pack copy so
+                # official config fixes always reach Linux players.
                 disk_sha1 = file_hash(dest, "sha1").lower()
-                if prev_pack_sha1 and disk_sha1 == prev_pack_sha1:
-                    # User did not edit it, and the pack released an update -> apply update!
-                    needs_download = True
-                elif not prev_pack_sha1 and not prev_state:
-                    # Legacy install without prior state: preserve local edits only if we have state,
-                    # otherwise check if file matches current pack (already checked above -> different).
-                    # Be conservative and keep user's existing config file!
-                    report.kept_edits += 1
-                    report.verified += 1
-                    next_state[norm] = {
-                        "policy": policy,
-                        "packSha1": pack_sha1,
-                        "userEdited": True,
-                    }
-                else:
-                    # Disk differs from both previous pack and new pack -> preserve user's edits!
-                    report.kept_edits += 1
-                    report.verified += 1
-                    next_state[norm] = {
-                        "policy": policy,
-                        "packSha1": pack_sha1,
-                        "userEdited": True,
-                    }
+                if not prev_pack_sha1 or disk_sha1 != prev_pack_sha1:
+                    _backup_user_edited_file(dest)
+                    report.backed_up_edits += 1
+                needs_download = True
         elif repair or pf.hashes:
             if not verify_file_hashes(dest, pf.hashes):
                 needs_download = True
@@ -290,6 +294,14 @@ def sync_modpack(
                 try:
                     fut.result()
                     report.downloaded += 1
+                    # Keep optimizer backup baseline current if a pack update replaced a file
+                    # while an optimization profile was active.
+                    opt_bak_copy = paths.optimizer_dir / ".backup-original" / "game" / norm
+                    if opt_bak_copy.is_file() and dest.is_file():
+                        try:
+                            shutil.copy2(dest, opt_bak_copy)
+                        except OSError:
+                            pass
                     next_state[norm] = {
                         "policy": pf.policy if pf.policy in ("replace", "keep-edits", "once") else "replace",
                         "packSha1": (pf.hashes.get("sha1") or "").lower(),

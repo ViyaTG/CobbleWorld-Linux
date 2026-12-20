@@ -14,12 +14,13 @@ LAUNCHER_MANIFEST_SIG_URL = "https://packs.cobbleworld.net/launcher/launcher.jso
 PACK_BASE_URL = "https://packs.cobbleworld.net/launcher/"
 DEFAULT_NEWS_URL = "https://packs.cobbleworld.net/launcher/news.json"
 
-# Minisign public keys used to verify launcher.json signatures
+# Minisign public keys used to verify launcher.json and news.json signatures
 MINISIGN_PUBLIC_KEYS = (
     "RWQn2sxhEOb8FwhxFYlJOdYWdJ5PSn51t13m8vLJibmAv5j8wn0ppxCA",
     "RWQHo1CCDrYbD6wHR4zq1u9VkeKc81i+pB0OcQkN9Y6PFriXj8AS4am5",
 )
 EXPECTED_LAUNCHER_TRUSTED_COMMENT = "cobbleworld-role:launcher.json"
+EXPECTED_NEWS_TRUSTED_COMMENT = "cobbleworld-role:news.json"
 
 # Official Adoptium API for Temurin 21 JRE (Linux)
 ADOPTIUM_API_TEMPLATE = (

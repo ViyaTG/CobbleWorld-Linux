@@ -14,8 +14,9 @@ Neither profile is applied automatically. You activate them manually when you wa
 ## How profiles work
 
 - **Client-side only:** Every change affects local rendering, audio, or JVM garbage collection. Server behavior is unchanged, and Cobblemon Pokémon models and animations are left intact.
-- **Automatic backup and clean switching:** The first time you apply a profile, the launcher saves a snapshot of every touched file, your current extra JVM arguments, and your optional mod states in `optimizer-profiles/.backup-original/`. Switching directly from one profile to another restores that baseline first so settings never bleed across profiles.
-- **Preserved across modpack updates:** Modpack synchronization respects `keep-edits` and `once` file policies from `pack.json`, so routine modpack updates keep your active optimization settings. Running a full repair (`cobbleworld-linux repair`) restores modpack defaults.
+- **Fresh backup and clean restore:** Each time you apply a profile, the launcher snapshots the current on-disk files, extra JVM arguments, and any pack-declared optional mods the profile disables in `optimizer-profiles/.backup-original/`. Switching directly from one profile to another restores that baseline first, and running **Restaurar originales** (`cobbleworld-linux optimize restore`) deletes `.backup-original/` so future modpack updates are never rolled back to older configs.
+- **Preserved across modpack updates:** Modpack synchronization respects `keep-edits` and `once` file policies from `pack.json`. Local edits are preserved whenever the pack's own copy hasn't changed; if a modpack update ships a newer version of a `keep-edits` config, the launcher backs up your edited copy to `.bak` and installs the updated config so official fixes always reach you.
+- **Strict optional-mod matching:** Profiles only disable mods explicitly marked as `env.client == "optional"` in `pack.json` (matched by `optional.id`, never by filename prefix), leaving required and user-added mods untouched.
 
 ## Using profiles
 
@@ -63,6 +64,7 @@ Designed to smooth out frame drops (for example, dipping from 120 FPS down to 90
 | Subtle Effects | `config/subtle_effects/general.toml`, `entities.toml`, `environment.toml` | `particleRenderDistance = 4`, disables ground/water leaf effects, sets `entityUpdateFrequency = 40`, disables running/fall dust clouds, mob sleeping Zs, secondary splash ripples, fireflies, and large/forced waterfall particles |
 | Particle Rain | `config/particlerain/config.json` | `maxParticleAmount: 350`, `particleDensity: 50`, `particleStormDensity: 80`, `particleDistance: 12` |
 | Visuality | `config/visuality.json` | Disables `waterCircles`, `shinyArmorEnabled`, and `shinyBlocksEnabled` (keeps hit particles) |
+| Sodium | `config/sodium-options.json` | `chunk_builder_threads: 4` (faster chunk rebuilds on dimension switches) |
 | Dynamic lights | `config/lambdynlights.toml` | `mode = "fast"`, disables `firefly` and `beam` light sources |
 | Sound Physics | `config/sound_physics_remastered/soundphysics.properties` | Cuts raytracing load: `environment_evaluation_ray_count=16`, `environment_evaluation_ray_bounces=2`, `max_occlusion_rays=8` |
 | ModernFix | `config/modernfix-mixins.properties` | Ensures `mixin.perf.dynamic_resources=true` |
@@ -100,7 +102,7 @@ Designed to maximize frame stability in crowded areas or on tighter CPU budgets 
 | Sound Physics | `config/sound_physics_remastered/soundphysics.properties` | `enabled=false` |
 | ModernFix | `config/modernfix-mixins.properties` | Ensures `mixin.perf.dynamic_resources=true` |
 | Xaero's World Map | `config/xaero/world-map/client.cfg` | `max_loaded_regions = 120` |
-| Optional mods | `mods/` -> `optional-off/` | Parks `visuality`, `SmoothPlayerAnimations`, `skinlayers3d`, and `watut` |
+| Optional mods | `mods/` -> `optional-off/` | Parks pack-declared optional IDs `visuality`, `smooth-player-animations`, `3d-skin-layers`, and `watut` |
 | JVM garbage collector | `launcher-settings.json` | Sets `extra_jvm_args` to `-XX:+UseZGC -XX:+ZGenerational` |
 
 ### What to expect
@@ -121,6 +123,6 @@ If you want to verify what is still using frame time in-game:
 
 ## Low Memory Mode vs. Optimization Profiles
 
-The launcher also provides **Low Memory Mode** (`cobbleworld-linux config set-low-memory on`, or the checkbox under **Settings > Memory**), which targets systems with **8 GB of RAM or less** (enabled automatically on those machines). Before launch, it caps `renderDistance` and `simulationDistance` to `5`, parks Distant Horizons, enables ModernFix dynamic resources, caps Xaero's World Map at `120` loaded regions, and strips periodic G1 heap-shrinking flags.
+The launcher also provides **Low Memory Mode** (`cobbleworld-linux config set-low-memory on`, or the checkbox under **Settings > Memory**), which targets systems with **8 GB of RAM or less** (enabled automatically on those machines). Before launch, it caps `renderDistance` and `simulationDistance` to `5`, disables optional mods marked `"optional.perf": "heavy"` in `pack.json` (respecting if the player later re-enables them), enables ModernFix dynamic resources, caps Xaero's World Map at `120` loaded regions, and strips periodic G1 heap-shrinking flags.
 
 On systems with 16 GB of RAM or more, leave Low Memory Mode off and use `equilibrado` or `agresivo` to tune CPU and frame stability without shrinking render distance to 5 chunks.

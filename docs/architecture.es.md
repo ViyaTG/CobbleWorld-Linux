@@ -18,9 +18,9 @@
 | `java_runtime.py` | Detección de Java 21 (personalizado -> gestionado -> sistema) e instalación verificada de Eclipse Adoptium Temurin 21 JRE para Linux |
 | `installer_core.py` | Sincronización paralela del modpack respetando políticas (`replace`/`keep-edits`/`once`), limpieza de obsoletos, instalación de librerías Linux de Minecraft `1.21.1` + Fabric `0.18.4`, extracción de nativos `.so`, assets de Mojang y reparación |
 | `gpu.py` | Detección de GPUs híbridas y configuración de entorno para NVIDIA PRIME / `DRI_PRIME` |
-| `lowmem.py` | Detección de RAM del sistema (`/proc/meminfo`), ajustes previos al arranque del Modo de poca memoria (`options.txt`, ModernFix, Xaero's World Map, Distant Horizons) y filtrado de flags G1GC |
-| `news.py` | Cliente de `news.json` con control anti-rollback, respaldo local en caché y seguimiento de noticias sin leer |
-| `optimizer.py` | Gestor de perfiles FPS del lado del cliente (`equilibrado.json`, `agresivo.json`) con respaldo automático, cambio limpio y restauración completa |
+| `lowmem.py` | Detección de RAM del sistema (`/proc/meminfo`), ajustes previos al arranque del Modo de poca memoria (`options.txt`, ModernFix, Xaero's World Map y mods opcionales con `optional.perf == "heavy"` respetando reactivaciones del usuario) y filtrado de flags G1GC |
+| `news.py` | Cliente de `news.json` con verificación Minisign (`news.json.minisig`), filtrado de enlaces `https://`, control anti-rollback, respaldo local en caché y seguimiento de noticias sin leer |
+| `optimizer.py` | Gestor de perfiles FPS del lado del cliente (`equilibrado.json`, `agresivo.json`), desactivación verificada solo sobre mods opcionales del pack, respaldo fresco borrado al restaurar y cambio limpio |
 | `mods.py` | Gestión de mods opcionales (`mods/` <-> `optional-off/`) y detección de archivos `.jar` añadidos por el usuario |
 | `launch.py` | Construcción del classpath Linux, expansión de argumentos JVM, limpieza del entorno, ejecución del juego, `launcher-game.log` y búsqueda de crash reports |
 | `status.py` | Cliente Minecraft Server List Ping (SLP) para `cobbleworld.net` |
@@ -54,7 +54,7 @@ En modo instalado, la carpeta del juego por defecto es `$XDG_DATA_HOME/cobblewor
 
 ## Controles de seguridad
 
-- **Integridad de manifiestos:** `launcher.json` se verifica con las claves públicas Minisign y el comentario firmado esperado (`cobbleworld-role:launcher.json`), validando expiración y rechazando cualquier retroceso de secuencia (anti-rollback).
+- **Integridad de manifiestos y noticias:** `launcher.json` y `news.json` se verifican con las claves públicas Minisign y los comentarios firmados esperados (`cobbleworld-role:launcher.json`, `cobbleworld-role:news.json`), validando anti-rollback (y expiración en `launcher.json`), y los enlaces de noticias se restringen exclusivamente a `https://`.
 - **Integridad de descargas:** Todas las descargas exigen HTTPS desde una lista explícita de hosts permitidos (`packs.cobbleworld.net`, `cdn.modrinth.com`, Mojang, Fabric Maven, Adoptium/GitHub releases) y verifican SHA-512, SHA-256 o SHA-1 antes de reemplazar el archivo destino de forma atómica.
 - **Seguridad en rutas y archivos comprimidos:** Las rutas de `pack.json`, las librerías de Fabric y la extracción de `.tar.gz`/`.jar` bloquean saltos de directorio y enlaces simbólicos fuera del destino.
 - **Aislamiento al lanzar Java:** Se eliminan variables conflictivas (`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `CLASSPATH`, etc.), los flags extra de usuario pasan por una lista blanca y `--accessToken` se redacta en la cabecera de `launcher-game.log`.

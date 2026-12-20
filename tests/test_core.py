@@ -22,6 +22,7 @@ from cobbleworld_linux.config import (
 from cobbleworld_linux.constants import (
     BLOCKED_JAVA_ENV_VARS,
     EXPECTED_LAUNCHER_TRUSTED_COMMENT,
+    EXPECTED_NEWS_TRUSTED_COMMENT,
     MINISIGN_PUBLIC_KEYS,
 )
 from cobbleworld_linux.crypto import verify_minisign
@@ -32,7 +33,7 @@ from cobbleworld_linux.launch import build_launch_command, ensure_default_langua
 from cobbleworld_linux.lowmem import apply_low_memory_mode, filter_low_memory_jvm_args
 from cobbleworld_linux.manifest import PackManifest
 from cobbleworld_linux.mods import list_mods_overview, set_optional_mod_enabled
-from cobbleworld_linux.news import NewsFeed, has_unread_news, mark_news_seen
+from cobbleworld_linux.news import NewsFeed, has_unread_news, is_safe_https_url, mark_news_seen
 from cobbleworld_linux.optimizer import (
     apply_profile,
     ensure_default_profiles,
@@ -274,7 +275,7 @@ class TestCore(unittest.TestCase):
         env_amd, _ = apply_gpu_env({}, gpu_mode="dedicated", gpu_info=hybrid_amd)
         self.assertEqual(env_amd["DRI_PRIME"], "1")
 
-    def test_low_memory_mode_and_g1_filter(self) -> None:
+    def test_low_memory_mode_heavy_metadata_and_user_reenable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             paths = resolve_paths(portable=True, portable_root=Path(tmp))
             paths.ensure_dirs()
@@ -282,7 +283,9 @@ class TestCore(unittest.TestCase):
             (paths.game_dir / "options.txt").write_text(
                 "renderDistance:12\nsimulationDistance:8\nlang:es_es\n", encoding="utf-8"
             )
-            (paths.mods_dir / "DistantHorizons-3.3.3.jar").write_bytes(b"dh")
+            (paths.mods_dir / "HeavyWorldMod-1.0.jar").write_bytes(b"heavy")
+            (paths.mods_dir / "DistantHorizons-Required.jar").write_bytes(b"req")
+            (paths.mods_dir / "LightOptional-1.0.jar").write_bytes(b"light")
             mf = paths.game_dir / "config" / "modernfix-mixins.properties"
             mf.parent.mkdir(parents=True, exist_ok=True)
             mf.write_text("# User overrides go here.\n", encoding="utf-8")
@@ -290,14 +293,56 @@ class TestCore(unittest.TestCase):
             xaero.parent.mkdir(parents=True, exist_ok=True)
             xaero.write_text("max_loaded_regions = 300\n", encoding="utf-8")
 
-            changes = apply_low_memory_mode(paths)
+            pack = PackManifest.from_dict(
+                {
+                    "formatVersion": 1,
+                    "game": "minecraft",
+                    "versionId": "1.0.8-beta",
+                    "name": "CobbleWorld",
+                    "dependencies": {"minecraft": "1.21.1", "fabric-loader": "0.18.4"},
+                    "files": [
+                        {
+                            "path": "mods/HeavyWorldMod-1.0.jar",
+                            "hashes": {},
+                            "env": {"client": "optional"},
+                            "optional": {"id": "heavy-world", "name": "Heavy World", "perf": "heavy"},
+                            "downloads": [],
+                        },
+                        {
+                            "path": "mods/DistantHorizons-Required.jar",
+                            "hashes": {},
+                            "env": {"client": "required"},
+                            "downloads": [],
+                        },
+                        {
+                            "path": "mods/LightOptional-1.0.jar",
+                            "hashes": {},
+                            "env": {"client": "optional"},
+                            "optional": {"id": "light-opt", "name": "Light Opt", "perf": "light"},
+                            "downloads": [],
+                        },
+                    ],
+                }
+            )
+
+            changes = apply_low_memory_mode(paths, pack=pack)
             self.assertGreaterEqual(len(changes), 4)
             opts = (paths.game_dir / "options.txt").read_text(encoding="utf-8")
             self.assertIn("renderDistance:5", opts)
             self.assertIn("simulationDistance:5", opts)
-            self.assertTrue((paths.optional_off_dir / "DistantHorizons-3.3.3.jar").is_file())
+            # Only optional.perf == "heavy" is parked; required and light optional stay untouched
+            self.assertTrue((paths.optional_off_dir / "HeavyWorldMod-1.0.jar").is_file())
+            self.assertTrue((paths.mods_dir / "DistantHorizons-Required.jar").is_file())
+            self.assertTrue((paths.mods_dir / "LightOptional-1.0.jar").is_file())
             self.assertIn("mixin.perf.dynamic_resources=true", mf.read_text(encoding="utf-8"))
             self.assertIn("max_loaded_regions = 120", xaero.read_text(encoding="utf-8"))
+
+            # If the player explicitly re-enables the heavy mod, low-memory mode must respect it
+            ok, _ = set_optional_mod_enabled(paths, pack, "HeavyWorldMod-1.0.jar", True)
+            self.assertTrue(ok)
+            self.assertTrue((paths.mods_dir / "HeavyWorldMod-1.0.jar").is_file())
+            apply_low_memory_mode(paths, pack=pack)
+            self.assertTrue((paths.mods_dir / "HeavyWorldMod-1.0.jar").is_file())
 
             filtered = filter_low_memory_jvm_args(
                 [
@@ -310,8 +355,9 @@ class TestCore(unittest.TestCase):
             )
             self.assertEqual(filtered, ["-XX:+UseG1GC"])
 
-    def test_sync_policies_and_obsolete_cleanup(self) -> None:
+    def test_sync_policies_backup_on_pack_update_and_obsolete_cleanup(self) -> None:
         import hashlib
+        from unittest.mock import patch
 
         with tempfile.TemporaryDirectory() as tmp:
             paths = resolve_paths(portable=True, portable_root=Path(tmp))
@@ -319,15 +365,23 @@ class TestCore(unittest.TestCase):
 
             # Existing user files
             (paths.game_dir / "servers.dat").write_bytes(b"user-servers")
-            cfg = paths.game_dir / "config" / "user.cfg"
-            cfg.parent.mkdir(parents=True, exist_ok=True)
-            cfg.write_bytes(b"user-edited")
+            cfg_same = paths.game_dir / "config" / "unchanged-pack.cfg"
+            cfg_same.parent.mkdir(parents=True, exist_ok=True)
+            cfg_same.write_bytes(b"user-edited-same")
+
+            cfg_updated = paths.game_dir / "config" / "updated-pack.cfg"
+            cfg_updated.write_bytes(b"user-edited-old")
+
             obsolete_mod = paths.mods_dir / "old-removed.jar"
             obsolete_mod.write_bytes(b"old-mod")
             extra_mod = paths.mods_dir / "my-custom.jar"
             extra_mod.write_bytes(b"custom")
 
-            # Seed previous sync-state
+            orig_same_sha1 = hashlib.sha1(b"pack-v1-same").hexdigest()
+            orig_upd_sha1 = hashlib.sha1(b"pack-v1-upd").hexdigest()
+            new_upd_bytes = b"pack-v2-upd-fixed"
+            new_upd_sha1 = hashlib.sha1(new_upd_bytes).hexdigest()
+
             paths.sync_state_file.write_text(
                 json.dumps(
                     {
@@ -335,7 +389,8 @@ class TestCore(unittest.TestCase):
                         "packVersion": "1.0.4-beta",
                         "files": {
                             "servers.dat": {"policy": "once", "packSha1": hashlib.sha1(b"orig-srv").hexdigest()},
-                            "config/user.cfg": {"policy": "keep-edits", "packSha1": hashlib.sha1(b"orig-cfg").hexdigest()},
+                            "config/unchanged-pack.cfg": {"policy": "keep-edits", "packSha1": orig_same_sha1},
+                            "config/updated-pack.cfg": {"policy": "keep-edits", "packSha1": orig_upd_sha1},
                             "mods/old-removed.jar": {"policy": "replace", "packSha1": hashlib.sha1(b"old-mod").hexdigest()},
                         },
                     }
@@ -359,25 +414,46 @@ class TestCore(unittest.TestCase):
                             "policy": "once",
                         },
                         {
-                            "path": "config/user.cfg",
-                            "hashes": {"sha1": hashlib.sha1(b"new-cfg").hexdigest()},
+                            "path": "config/unchanged-pack.cfg",
+                            "hashes": {"sha1": orig_same_sha1},
                             "downloads": [],
-                            "fileSize": 7,
+                            "fileSize": len(b"pack-v1-same"),
+                            "policy": "keep-edits",
+                        },
+                        {
+                            "path": "config/updated-pack.cfg",
+                            "hashes": {"sha1": new_upd_sha1},
+                            "downloads": ["https://packs.cobbleworld.net/f/fake"],
+                            "fileSize": len(new_upd_bytes),
                             "policy": "keep-edits",
                         },
                     ],
                 }
             )
-            rep = sync_modpack(paths, pack, repair=False)
+
+            def fake_download(_urls, dest, _hashes=None, _size=0):
+                dest.write_bytes(new_upd_bytes)
+
+            with patch("cobbleworld_linux.installer_core.download_file_verified", side_effect=fake_download):
+                rep = sync_modpack(paths, pack, repair=False)
+
             self.assertEqual(rep.kept_once, 1)
             self.assertEqual(rep.kept_edits, 1)
+            self.assertEqual(rep.backed_up_edits, 1)
+            self.assertEqual(rep.downloaded, 1)
             self.assertEqual(rep.removed, 1)
             self.assertEqual((paths.game_dir / "servers.dat").read_bytes(), b"user-servers")
-            self.assertEqual(cfg.read_bytes(), b"user-edited")
+            self.assertEqual(cfg_same.read_bytes(), b"user-edited-same")
+            # Updated pack config replaced disk copy and preserved player edits in .bak
+            self.assertEqual(cfg_updated.read_bytes(), new_upd_bytes)
+            self.assertEqual(
+                (paths.game_dir / "config" / "updated-pack.cfg.bak").read_bytes(),
+                b"user-edited-old",
+            )
             self.assertFalse(obsolete_mod.exists())
             self.assertTrue(extra_mod.is_file())
 
-    def test_optimizer_profiles_apply_switch_and_restore(self) -> None:
+    def test_optimizer_profiles_fresh_backup_and_optional_only_mods(self) -> None:
         import tomllib
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -398,35 +474,98 @@ class TestCore(unittest.TestCase):
                 'version = 1\nbyTypeReductions = {  }\nmaxParticlesPerSheet = 3600\nasynchronousTicking = false\nreduceAllChance = 0.0\n',
                 encoding="utf-8",
             )
+            (cfg_dir / "sodium-options.json").write_text(
+                json.dumps({"performance": {"chunk_builder_threads": 0}}),
+                encoding="utf-8",
+            )
             xaero = cfg_dir / "xaero" / "world-map" / "client.cfg"
             xaero.parent.mkdir(parents=True, exist_ok=True)
             xaero.write_text("max_loaded_regions = 300\n", encoding="utf-8")
-            (paths.mods_dir / "visuality-0.7.7+1.21.jar").write_bytes(b"jar")
+
+            # One real optional mod + one required mod whose filename starts with "visuality"
+            (paths.mods_dir / "visuality-0.7.7+1.21.jar").write_bytes(b"opt-jar")
+            (paths.mods_dir / "visuality-required-addon.jar").write_bytes(b"req-jar")
+            pack = PackManifest.from_dict(
+                {
+                    "formatVersion": 1,
+                    "game": "minecraft",
+                    "versionId": "1.0.8-beta",
+                    "name": "CobbleWorld",
+                    "dependencies": {"minecraft": "1.21.1", "fabric-loader": "0.18.4"},
+                    "files": [
+                        {
+                            "path": "mods/visuality-0.7.7+1.21.jar",
+                            "hashes": {},
+                            "env": {"client": "optional"},
+                            "optional": {"id": "visuality", "name": "Visuality", "perf": "light"},
+                            "downloads": [],
+                        },
+                        {
+                            "path": "mods/visuality-required-addon.jar",
+                            "hashes": {},
+                            "env": {"client": "required"},
+                            "downloads": [],
+                        },
+                    ],
+                }
+            )
 
             ensure_default_profiles(paths)
             names = [p.name for p in list_profiles(paths)]
             self.assertIn("equilibrado", names)
             self.assertIn("agresivo", names)
 
-            apply_profile(paths, "equilibrado")
+            apply_profile(paths, "equilibrado", pack=pack)
             self.assertEqual(get_active_profile_name(paths), "equilibrado")
             self.assertTrue((paths.mods_dir / "visuality-0.7.7+1.21.jar").is_file())
             pc = tomllib.loads((cfg_dir / "particle_core_config.toml").read_text(encoding="utf-8"))
             self.assertTrue(pc["asynchronousTicking"])
             self.assertEqual(pc["maxParticlesPerSheet"], 1500)
+            sod = json.loads((cfg_dir / "sodium-options.json").read_text(encoding="utf-8"))
+            self.assertEqual(sod["performance"]["chunk_builder_threads"], 4)
 
-            apply_profile(paths, "agresivo")
+            apply_profile(paths, "agresivo", pack=pack)
             self.assertEqual(get_active_profile_name(paths), "agresivo")
+            # Optional mod parked by optional.id; required mod with same prefix MUST stay in mods/
             self.assertTrue((paths.optional_off_dir / "visuality-0.7.7+1.21.jar").is_file())
+            self.assertTrue((paths.mods_dir / "visuality-required-addon.jar").is_file())
             emf = json.loads((cfg_dir / "entity_model_features.json").read_text(encoding="utf-8"))
             self.assertEqual(emf["allowedCEM"], "OFF")
 
             restore_original_configs(paths)
             self.assertIsNone(get_active_profile_name(paths))
+            # Backup folder must be deleted on restore so future pack updates are never rolled back
+            self.assertFalse((paths.optimizer_dir / ".backup-original").exists())
             self.assertTrue((paths.mods_dir / "visuality-0.7.7+1.21.jar").is_file())
             self.assertIn("max_loaded_regions = 300", xaero.read_text(encoding="utf-8"))
 
-    def test_news_unread_tracking(self) -> None:
+            # Simulate a pack update changing xaero default to 200, then re-apply and restore
+            xaero.write_text("max_loaded_regions = 200\n", encoding="utf-8")
+            apply_profile(paths, "equilibrado", pack=pack)
+            self.assertIn("max_loaded_regions = 120", xaero.read_text(encoding="utf-8"))
+            restore_original_configs(paths)
+            self.assertIn("max_loaded_regions = 200", xaero.read_text(encoding="utf-8"))
+
+    def test_news_minisign_https_links_and_unread_tracking(self) -> None:
+        sample_sig = (
+            "untrusted comment: signature from rsign secret key\n"
+            "RUQn2sxhEOb8F2jVAwrEZPaBYjsFMgRxo6MtCOUhG3tlw4hDCGz6MwY8610zqdeAXRwGuFtGxE0M1zHUefygqr0cCQRX8Adg6w8=\n"
+            "trusted comment: cobbleworld-role:news.json\n"
+            "ntT38YGnspIIdfyf5DsXmCVOsaQgS3uwcO2iCW7SjzABJoN5zOiKblXSGWNJo4yWYh4WwbZJwH8xcNp/WrQVAQ==\n"
+        )
+        ok, _ = verify_minisign(
+            b'{"tampered":true}',
+            sample_sig,
+            MINISIGN_PUBLIC_KEYS,
+            expected_trusted_comment=EXPECTED_NEWS_TRUSTED_COMMENT,
+        )
+        self.assertFalse(ok)
+
+        self.assertTrue(is_safe_https_url("https://discord.cobbleworld.net"))
+        self.assertFalse(is_safe_https_url("http://insecure.example.com"))
+        self.assertFalse(is_safe_https_url("file:///etc/passwd"))
+        self.assertFalse(is_safe_https_url("javascript:alert(1)"))
+
         with tempfile.TemporaryDirectory() as tmp:
             paths = resolve_paths(portable=True, portable_root=Path(tmp))
             paths.ensure_dirs()
@@ -434,9 +573,14 @@ class TestCore(unittest.TestCase):
                 {
                     "formatVersion": 1,
                     "published": 1797746019,
-                    "items": [{"date": "2026-12-20", "title": "Hola", "body": "Prueba", "titleEn": "Hi", "bodyEn": "Test"}],
+                    "items": [
+                        {"date": "2026-12-20", "title": "OK", "body": "Safe", "url": "https://discord.cobbleworld.net"},
+                        {"date": "2026-12-20", "title": "Bad", "body": "Unsafe", "url": "file:///etc/passwd"},
+                    ],
                 }
             )
+            self.assertEqual(feed.items[0].url, "https://discord.cobbleworld.net")
+            self.assertEqual(feed.items[1].url, "")
             self.assertTrue(has_unread_news(paths, feed))
             mark_news_seen(paths, feed)
             self.assertFalse(has_unread_news(paths, feed))

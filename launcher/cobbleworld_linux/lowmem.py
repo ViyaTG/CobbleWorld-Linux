@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .constants import LOW_MEMORY_STRIPPED_G1_FLAGS, LOW_MEMORY_THRESHOLD_MB
-from .paths import LauncherPaths
+from .paths import LauncherPaths, safe_join
+
+if TYPE_CHECKING:
+    from .manifest import PackManifest
 
 LOW_MEM_MAX_RENDER_DISTANCE = 5
 LOW_MEM_MAX_SIM_DISTANCE = 5
 LOW_MEM_MAX_XAERO_REGIONS = 120
+LOW_MEM_STATE_FILENAME = "lowmem-state.json"
 
 
 def get_system_ram_mb() -> int:
@@ -41,6 +47,47 @@ def filter_low_memory_jvm_args(extra_jvm: list[str], low_memory: bool) -> list[s
     if not low_memory:
         return list(extra_jvm)
     return [arg for arg in extra_jvm if arg not in LOW_MEMORY_STRIPPED_G1_FLAGS]
+
+
+def _state_file(paths: LauncherPaths) -> Path:
+    return paths.cache_dir / LOW_MEM_STATE_FILENAME
+
+
+def _load_handled_heavy(paths: LauncherPaths) -> set[str]:
+    sf = _state_file(paths)
+    if not sf.is_file():
+        return set()
+    try:
+        data = json.loads(sf.read_text(encoding="utf-8"))
+        items = data.get("handled_heavy")
+        if isinstance(items, list):
+            return {str(x) for x in items if x}
+    except Exception:
+        pass
+    return set()
+
+
+def _save_handled_heavy(paths: LauncherPaths, handled: set[str]) -> None:
+    paths.cache_dir.mkdir(parents=True, exist_ok=True)
+    sf = _state_file(paths)
+    tmp = sf.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({"handled_heavy": sorted(handled)}, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(sf)
+
+
+def mark_heavy_mod_user_override(paths: LauncherPaths, mod_key: str) -> None:
+    """Record that the player explicitly re-enabled a heavy optional mod so low-memory mode respects it."""
+    if not mod_key:
+        return
+    handled = _load_handled_heavy(paths)
+    if mod_key not in handled:
+        handled.add(mod_key)
+        _save_handled_heavy(paths, handled)
+
+
+def reset_low_memory_heavy_overrides(paths: LauncherPaths) -> None:
+    """Clear previously handled heavy-mod markers (called when low-memory mode is newly enabled)."""
+    _state_file(paths).unlink(missing_ok=True)
 
 
 def _cap_options_txt(options_path: Path) -> list[str]:
@@ -127,26 +174,59 @@ def _cap_xaero_worldmap_regions(cfg_path: Path) -> list[str]:
     return []
 
 
-def _park_distant_horizons(paths: LauncherPaths) -> list[str]:
-    if not paths.mods_dir.is_dir():
+def _park_heavy_optional_mods(paths: LauncherPaths, pack: PackManifest | None) -> list[str]:
+    """Park mods declared as optional with optional.perf == 'heavy' in pack.json, once per mod.
+
+    If a heavy optional mod was already handled by low-memory mode and the player explicitly
+    re-enabled it, it is left active to respect the player's choice.
+    """
+    if pack is None:
+        from .manifest import load_cached_pack_manifest
+
+        resolved_pack = load_cached_pack_manifest(paths)
+    else:
+        resolved_pack = pack
+    if resolved_pack is None or not paths.mods_dir.is_dir():
         return []
-    paths.optional_off_dir.mkdir(parents=True, exist_ok=True)
+
+    handled = _load_handled_heavy(paths)
+    handled_changed = False
     changes: list[str] = []
-    for jar in sorted(paths.mods_dir.glob("*.jar")):
-        if "distanthorizons" in jar.name.lower():
-            dest = paths.optional_off_dir / jar.name
-            if dest.exists():
-                dest.unlink()
-            shutil.move(str(jar), str(dest))
-            changes.append(f"Distant Horizons desactivado ({jar.name} -> optional-off/)")
+    paths.optional_off_dir.mkdir(parents=True, exist_ok=True)
+
+    for pf in resolved_pack.files:
+        if not pf.is_heavy_optional:
+            continue
+        norm = pf.path.replace("\\", "/")
+        if not norm.startswith("mods/") or not norm.endswith(".jar"):
+            continue
+        fname = Path(norm).name
+        mod_key = pf.optional_id or fname
+        if mod_key in handled:
+            # Already handled once; respect if the player moved it back to mods/
+            continue
+
+        active = safe_join(paths.mods_dir, fname)
+        parked = safe_join(paths.optional_off_dir, fname)
+        if active.is_file():
+            if parked.exists():
+                parked.unlink()
+            shutil.move(str(active), str(parked))
+            label = pf.optional_name or fname
+            changes.append(f"Mod pesado desactivado ({label}: {fname} -> optional-off/)")
+        handled.add(mod_key)
+        handled_changed = True
+
+    if handled_changed:
+        _save_handled_heavy(paths, handled)
     return changes
 
 
-def apply_low_memory_mode(paths: LauncherPaths) -> list[str]:
+def apply_low_memory_mode(paths: LauncherPaths, pack: PackManifest | None = None) -> list[str]:
     """Apply all official Launcher 1.1.4 + 1.1.5 low-memory tweaks before game launch."""
     changes: list[str] = []
     changes.extend(_cap_options_txt(paths.game_dir / "options.txt"))
-    changes.extend(_park_distant_horizons(paths))
+    changes.extend(_park_heavy_optional_mods(paths, pack))
     changes.extend(_ensure_modernfix_dynamic_resources(paths.game_dir / "config" / "modernfix-mixins.properties"))
     changes.extend(_cap_xaero_worldmap_regions(paths.game_dir / "config" / "xaero" / "world-map" / "client.cfg"))
     return changes

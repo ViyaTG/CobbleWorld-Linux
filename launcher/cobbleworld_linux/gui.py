@@ -21,10 +21,10 @@ from .installer_core import prepare_full_installation
 from .java_runtime import ensure_java21, find_managed_java21, find_system_java21, install_managed_java21
 from .keyring import detect_keyring, forget_all_accounts
 from .launch import find_latest_crash_report, launch_game, open_path_in_desktop
-from .lowmem import get_system_ram_mb, should_auto_enable_low_memory
+from .lowmem import get_system_ram_mb, reset_low_memory_heavy_overrides, should_auto_enable_low_memory
 from .manifest import LauncherManifest, PackManifest, fetch_and_verify_launcher_manifest, fetch_and_verify_pack_manifest
 from .mods import list_mods_overview, set_optional_mod_enabled
-from .news import NewsFeed, fetch_news_feed, has_unread_news, mark_news_seen
+from .news import NewsFeed, fetch_news_feed, has_unread_news, is_safe_https_url, mark_news_seen
 from .optimizer import (
     OptimizerProfileInfo,
     apply_profile,
@@ -315,7 +315,7 @@ def launch_gui(paths: LauncherPaths) -> int:
             sys_ram_mb = get_system_ram_mb()
             sys_ram_gb = sys_ram_mb / 1024.0 if sys_ram_mb else 0.0
             self.chk_low_memory = Gtk.CheckButton(
-                label="Modo de poca memoria (distancia 5, Distant Horizons off, mapa Xaero 120 regiones)"
+                label="Modo de poca memoria (distancia 5, mods pesados off, mapa Xaero 120 regiones)"
             )
             self.chk_low_memory.set_active(self.settings.effective_low_memory())
             ram_card.pack_start(self.chk_low_memory, False, False, 0)
@@ -558,7 +558,12 @@ def launch_gui(paths: LauncherPaths) -> int:
             def _worker() -> None:
                 try:
                     url = self.launcher_manifest.news_url if self.launcher_manifest else ""
-                    feed = fetch_news_feed(paths, news_url=url, allow_cached_fallback=not force_online)
+                    feed = fetch_news_feed(
+                        paths,
+                        news_url=url,
+                        verify_signature=True,
+                        allow_cached_fallback=not force_online,
+                    )
                     self.news_feed = feed
                     GLib.idle_add(self._populate_news, feed)
                 except Exception as exc:
@@ -589,7 +594,7 @@ def launch_gui(paths: LauncherPaths) -> int:
                 body_lbl.set_line_wrap(True)
                 card.pack_start(body_lbl, False, False, 0)
 
-                if item.url:
+                if is_safe_https_url(item.url):
                     link_btn = Gtk.LinkButton.new_with_label(item.url, item.url)
                     link_btn.set_halign(Gtk.Align.START)
                     card.pack_start(link_btn, False, False, 0)
@@ -629,7 +634,7 @@ def launch_gui(paths: LauncherPaths) -> int:
             if not sel:
                 return
             try:
-                changes = apply_profile(paths, sel)
+                changes = apply_profile(paths, sel, pack=self.pack_manifest)
                 self.settings = load_settings(paths.config_file)
                 self.jvm_args_entry.set_text(self.settings.extra_jvm_args)
                 self._populate_optimizer_profiles()
@@ -709,7 +714,10 @@ def launch_gui(paths: LauncherPaths) -> int:
                 self.settings.custom_java_path = self.java_path_entry.get_text().strip()
                 self.settings.wayland_mode = self.wayland_combo.get_active_id() or "auto"
                 self.settings.gpu_mode = self.gpu_combo.get_active_id() or "dedicated"
+                was_low_mem = self.settings.effective_low_memory()
                 self.settings.low_memory = self.chk_low_memory.get_active()
+                if not was_low_mem and self.settings.effective_low_memory():
+                    reset_low_memory_heavy_overrides(paths)
                 self.settings.auto_join_server = self.chk_auto_join.get_active()
                 self.settings.close_on_play = self.chk_close_play.get_active()
                 self.settings.offline_username = self.offline_entry.get_text().strip()
@@ -758,7 +766,8 @@ def launch_gui(paths: LauncherPaths) -> int:
                     self._append_log(
                         f"{'Reparación' if repair else 'Sincronización'} finalizada: "
                         f"modpack(dl={pack_rep.downloaded}, ok={pack_rep.verified}, "
-                        f"keep_edits={pack_rep.kept_edits}, once={pack_rep.kept_once}, del={pack_rep.removed}), "
+                        f"keep_edits={pack_rep.kept_edits}, bak={pack_rep.backed_up_edits}, "
+                        f"once={pack_rep.kept_once}, del={pack_rep.removed}), "
                         f"mc/fabric(dl={mc_rep.downloaded}, ok={mc_rep.verified})."
                     )
                     GLib.idle_add(self._populate_mods)

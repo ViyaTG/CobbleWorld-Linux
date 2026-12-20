@@ -22,10 +22,10 @@ from .installer_core import prepare_full_installation
 from .java_runtime import ensure_java21, find_managed_java21, find_system_java21, install_managed_java21
 from .keyring import detect_keyring, forget_all_accounts
 from .launch import find_latest_crash_report, launch_game
-from .lowmem import get_system_ram_mb
+from .lowmem import get_system_ram_mb, reset_low_memory_heavy_overrides
 from .manifest import fetch_and_verify_launcher_manifest, fetch_and_verify_pack_manifest
 from .mods import list_mods_overview, set_optional_mod_enabled
-from .news import fetch_news_feed, has_unread_news, mark_news_seen
+from .news import fetch_news_feed, has_unread_news, is_safe_https_url, mark_news_seen
 from .optimizer import (
     apply_profile,
     ensure_default_profiles,
@@ -95,8 +95,8 @@ def _cmd_sync(paths: LauncherPaths, repair: bool) -> int:
     label = "Reparación" if repair else "Sincronización"
     print(
         f"{label} completada: modpack (descargados={pack_rep.downloaded}, verificados={pack_rep.verified}, "
-        f"reparados={pack_rep.repaired}, keep_edits={pack_rep.kept_edits}, once={pack_rep.kept_once}, "
-        f"eliminados={pack_rep.removed}, opcionales_off={pack_rep.skipped_optional}) | "
+        f"reparados={pack_rep.repaired}, keep_edits={pack_rep.kept_edits}, respaldados={pack_rep.backed_up_edits}, "
+        f"once={pack_rep.kept_once}, eliminados={pack_rep.removed}, opcionales_off={pack_rep.skipped_optional}) | "
         f"Minecraft/Fabric/Assets (descargados={mc_rep.downloaded}, verificados={mc_rep.verified})."
     )
     return 0
@@ -266,13 +266,13 @@ def main(argv: list[str] | None = None) -> int:
                 news_url = lm.news_url
             except Exception:
                 pass
-            feed = fetch_news_feed(paths, news_url=news_url or "", allow_cached_fallback=True)
+            feed = fetch_news_feed(paths, news_url=news_url or "", verify_signature=True, allow_cached_fallback=True)
             unread = has_unread_news(paths, feed)
             print(f"Novedades de CobbleWorld ({len(feed.items)} entradas{', NUEVAS' if unread else ''}):")
             for item in feed.items:
                 print(f"\n[{item.date}] {item.localized_title(settings.language)}")
                 print(f"  {item.localized_body(settings.language)}")
-                if item.url:
+                if is_safe_https_url(item.url):
                     print(f"  Enlace: {item.url}")
             mark_news_seen(paths, feed)
             return 0
@@ -424,7 +424,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Modo GPU guardado: {settings.gpu_mode} ({label})")
                 return 0
             if args.cfg_cmd == "set-low-memory":
+                was_enabled = settings.effective_low_memory()
                 settings.low_memory = None if args.mode == "auto" else (args.mode == "on")
+                if not was_enabled and settings.effective_low_memory():
+                    reset_low_memory_heavy_overrides(paths)
                 save_settings(paths.config_file, settings)
                 print(
                     f"Modo de poca memoria guardado: {args.mode} "

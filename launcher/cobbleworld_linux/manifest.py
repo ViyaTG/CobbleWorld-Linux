@@ -74,10 +74,18 @@ class PackFile:
     client_env: str  # "required" | "optional" | "unsupported"
     server_env: str
     policy: str = "replace"  # "replace" | "keep-edits" | "once"
+    optional_id: str = ""
+    optional_name: str = ""
+    optional_perf: str = ""  # "light" | "heavy" | ""
+    optional_default_on: bool = True
 
     @property
     def is_optional(self) -> bool:
         return self.client_env == "optional"
+
+    @property
+    def is_heavy_optional(self) -> bool:
+        return self.is_optional and self.optional_perf.lower() == "heavy"
 
     @property
     def is_client_supported(self) -> bool:
@@ -102,6 +110,7 @@ class PackManifest:
         files: list[PackFile] = []
         for entry in data.get("files", []):
             env = entry.get("env") or {}
+            opt = entry.get("optional") if isinstance(entry.get("optional"), dict) else {}
             files.append(
                 PackFile(
                     path=str(entry["path"]),
@@ -111,6 +120,10 @@ class PackManifest:
                     client_env=str(env.get("client", "required")),
                     server_env=str(env.get("server", "required")),
                     policy=str(entry.get("policy", "replace") or "replace"),
+                    optional_id=str(opt.get("id", "") or ""),
+                    optional_name=str(opt.get("name", "") or ""),
+                    optional_perf=str(opt.get("perf", "") or ""),
+                    optional_default_on=bool(opt.get("defaultOn", True)),
                 )
             )
         return cls(
@@ -214,3 +227,14 @@ def fetch_and_verify_pack_manifest(
             pass
     cached_pack.write_bytes(raw_bytes)
     return PackManifest.from_dict(json.loads(raw_bytes.decode("utf-8")))
+
+
+def load_cached_pack_manifest(paths: LauncherPaths) -> PackManifest | None:
+    """Load the cached pack.json from launcher-cache if available."""
+    cached_pack = paths.cache_dir / "pack.json"
+    if not cached_pack.is_file():
+        return None
+    try:
+        return PackManifest.from_dict(json.loads(cached_pack.read_text(encoding="utf-8")))
+    except Exception:
+        return None

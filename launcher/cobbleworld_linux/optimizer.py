@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import load_settings, save_settings, validate_extra_jvm_args
+from .manifest import PackManifest, load_cached_pack_manifest
 from .paths import LauncherPaths, safe_join
 
 BACKUP_DIR_NAME = ".backup-original"
@@ -39,7 +40,7 @@ DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
             "extra_jvm_args": "-XX:+UseZGC -XX:+ZGenerational",
         },
         "optional_mods": {
-            "disable_prefixes": [],
+            "disable_ids": [],
         },
         "options_txt": {
             "particles": "1",
@@ -72,6 +73,11 @@ DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
                 },
                 "shinyArmorEnabled": False,
                 "shinyBlocksEnabled": False,
+            },
+            "config/sodium-options.json": {
+                "performance": {
+                    "chunk_builder_threads": 4,
+                },
             },
         },
         "toml_patches": {
@@ -181,10 +187,10 @@ DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
             "extra_jvm_args": "-XX:+UseZGC -XX:+ZGenerational",
         },
         "optional_mods": {
-            "disable_prefixes": [
+            "disable_ids": [
                 "visuality",
-                "SmoothPlayerAnimations",
-                "skinlayers3d",
+                "smooth-player-animations",
+                "3d-skin-layers",
                 "watut",
             ],
         },
@@ -463,28 +469,17 @@ def _backup_dir(paths: LauncherPaths) -> Path:
     return paths.optimizer_dir / BACKUP_DIR_NAME
 
 
-def _ensure_backup_for_files(paths: LauncherPaths, rel_paths: list[str]) -> None:
-    """Snapshot original files, launcher JVM args, and optional mod state before first modification."""
+def _create_fresh_backup(paths: LauncherPaths, rel_paths: list[str]) -> Path:
+    """Delete any previous backup and snapshot current on-disk files and JVM args before applying."""
     bdir = _backup_dir(paths)
+    if bdir.exists():
+        shutil.rmtree(bdir)
     bdir.mkdir(parents=True, exist_ok=True)
     meta_file = bdir / "backup-meta.json"
-    if meta_file.is_file():
-        meta = json.loads(meta_file.read_text(encoding="utf-8"))
-    else:
-        settings = load_settings(paths.config_file)
-        active_mods = sorted(p.name for p in paths.mods_dir.glob("*.jar")) if paths.mods_dir.is_dir() else []
-        parked_mods = sorted(p.name for p in paths.optional_off_dir.glob("*.jar")) if paths.optional_off_dir.is_dir() else []
-        meta = {
-            "extra_jvm_args": settings.extra_jvm_args,
-            "active_mods": active_mods,
-            "parked_mods": parked_mods,
-            "files": {},
-        }
 
-    files_meta: dict[str, str] = meta.setdefault("files", {})
+    settings = load_settings(paths.config_file)
+    files_meta: dict[str, str] = {}
     for rel in rel_paths:
-        if rel in files_meta:
-            continue
         src = safe_join(paths.game_dir, rel)
         if src.is_file():
             dst = safe_join(bdir / "game", rel)
@@ -494,11 +489,17 @@ def _ensure_backup_for_files(paths: LauncherPaths, rel_paths: list[str]) -> None
         else:
             files_meta[rel] = "absent"
 
+    meta = {
+        "extra_jvm_args": settings.extra_jvm_args,
+        "parked_by_profile": [],
+        "files": files_meta,
+    }
     meta_file.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return meta_file
 
 
-def restore_original_configs(paths: LauncherPaths) -> list[str]:
-    """Restore all files, JVM args, and optional mods from the pre-optimization backup."""
+def restore_original_configs(paths: LauncherPaths, delete_backup: bool = True) -> list[str]:
+    """Restore all files, JVM args, and profile-disabled optional mods, then remove the backup."""
     bdir = _backup_dir(paths)
     meta_file = bdir / "backup-meta.json"
     if not meta_file.is_file():
@@ -528,26 +529,29 @@ def restore_original_configs(paths: LauncherPaths) -> list[str]:
         save_settings(paths.config_file, settings)
         changes.append(f"JVM args restaurados: {orig_jvm!r}")
 
-    # 3. Restore optional mods that were moved by a profile
-    orig_active = set(meta.get("active_mods") or [])
-    orig_parked = set(meta.get("parked_mods") or [])
+    # 3. Restore optional mods parked by the profile
     paths.mods_dir.mkdir(parents=True, exist_ok=True)
     paths.optional_off_dir.mkdir(parents=True, exist_ok=True)
-    for fname in sorted(orig_active):
-        active_p = paths.mods_dir / fname
-        parked_p = paths.optional_off_dir / fname
-        if not active_p.is_file() and parked_p.is_file():
-            shutil.move(str(parked_p), str(active_p))
-            changes.append(f"Mod reactivado: {fname}")
-    for fname in sorted(orig_parked):
-        active_p = paths.mods_dir / fname
-        parked_p = paths.optional_off_dir / fname
-        if active_p.is_file() and not parked_p.is_file():
-            shutil.move(str(active_p), str(parked_p))
-            changes.append(f"Mod devuelto a optional-off/: {fname}")
+    if "parked_by_profile" in meta:
+        for fname in sorted(set(meta.get("parked_by_profile") or [])):
+            active_p = safe_join(paths.mods_dir, fname)
+            parked_p = safe_join(paths.optional_off_dir, fname)
+            if not active_p.is_file() and parked_p.is_file():
+                shutil.move(str(parked_p), str(active_p))
+                changes.append(f"Mod opcional reactivado: {fname}")
+    else:
+        # Backward compatibility with older backup-meta.json format
+        for fname in sorted(set(meta.get("active_mods") or [])):
+            active_p = safe_join(paths.mods_dir, fname)
+            parked_p = safe_join(paths.optional_off_dir, fname)
+            if not active_p.is_file() and parked_p.is_file():
+                shutil.move(str(parked_p), str(active_p))
+                changes.append(f"Mod reactivado: {fname}")
 
     state_file = paths.optimizer_dir / ACTIVE_STATE_FILE
     state_file.unlink(missing_ok=True)
+    if delete_backup and bdir.exists():
+        shutil.rmtree(bdir)
     return changes
 
 
@@ -702,22 +706,62 @@ def _patch_kv_file(path: Path, updates: dict[str, str], sep: str) -> bool:
     return True
 
 
-def apply_profile(paths: LauncherPaths, profile_name_or_path: str) -> list[str]:
-    """Safely switch to a chosen optimization profile (restoring original baseline first)."""
+def _resolve_pack_optional_targets(
+    pack: PackManifest | None,
+    disable_ids: list[str],
+    disable_filenames: list[str],
+) -> list[str]:
+    """Resolve requested mod IDs/filenames strictly against client-optional mods declared in pack.json."""
+    if pack is None:
+        return []
+    optional_by_id: dict[str, str] = {}
+    optional_by_name: dict[str, str] = {}
+    for pf in pack.files:
+        if not pf.is_optional:
+            continue
+        norm = pf.path.replace("\\", "/")
+        if not norm.startswith("mods/") or not norm.endswith(".jar"):
+            continue
+        fname = Path(norm).name
+        optional_by_name[fname.lower()] = fname
+        if pf.optional_id:
+            optional_by_id[pf.optional_id.lower()] = fname
+
+    targets: list[str] = []
+    seen: set[str] = set()
+    for raw_id in disable_ids:
+        key = str(raw_id or "").strip().lower()
+        fname = optional_by_id.get(key) or optional_by_name.get(key)
+        if fname and fname not in seen:
+            seen.add(fname)
+            targets.append(fname)
+    for raw_name in disable_filenames:
+        key = str(raw_name or "").strip().lower()
+        fname = optional_by_name.get(key)
+        if fname and fname not in seen:
+            seen.add(fname)
+            targets.append(fname)
+    return targets
+
+
+def apply_profile(
+    paths: LauncherPaths,
+    profile_name_or_path: str,
+    pack: PackManifest | None = None,
+) -> list[str]:
+    """Safely switch to a chosen optimization profile with a fresh baseline backup."""
     profile_path = _resolve_profile_path(paths, profile_name_or_path)
     profile = json.loads(profile_path.read_text(encoding="utf-8"))
     if not isinstance(profile, dict):
         raise ValueError(f"Perfil inválido: {profile_path}")
 
-    # Collect all files touched by ANY default profile + this profile so backup is complete
-    all_files = set(_collect_managed_files(profile))
-    for def_prof in DEFAULT_PROFILES.values():
-        all_files.update(_collect_managed_files(def_prof))
-    _ensure_backup_for_files(paths, sorted(all_files))
-
-    # Restore clean baseline first so switching between profiles never mixes leftovers
+    # Restore clean baseline first if another profile is active, deleting the previous backup.
     if get_active_profile_name(paths) is not None:
-        restore_original_configs(paths)
+        restore_original_configs(paths, delete_backup=True)
+
+    # Always take a fresh snapshot of the current on-disk configs (post any pack updates).
+    all_files = _collect_managed_files(profile)
+    meta_file = _create_fresh_backup(paths, all_files)
 
     applied: list[str] = []
 
@@ -751,18 +795,31 @@ def apply_profile(paths: LauncherPaths, profile_name_or_path: str) -> list[str]:
         if _patch_kv_file(target, {k: str(v) for k, v in kv.items()}, sep=" = "):
             applied.append(rel)
 
-    # 6. Optional mods to park in optional-off/
-    disable_prefixes = (profile.get("optional_mods") or {}).get("disable_prefixes") or []
-    if disable_prefixes and paths.mods_dir.is_dir():
-        paths.optional_off_dir.mkdir(parents=True, exist_ok=True)
-        for jar in sorted(paths.mods_dir.glob("*.jar")):
-            low = jar.name.lower()
-            if any(low.startswith(str(pref).lower()) for pref in disable_prefixes):
-                dst = paths.optional_off_dir / jar.name
-                if dst.exists():
-                    dst.unlink()
-                shutil.move(str(jar), str(dst))
-                applied.append(f"Mod opcional desactivado: {jar.name}")
+    # 6. Optional mods to park in optional-off/ (strictly verified against pack.json optional mods)
+    opt_cfg = profile.get("optional_mods") or {}
+    disable_ids = list(opt_cfg.get("disable_ids") or [])
+    disable_filenames = list(opt_cfg.get("disable_filenames") or [])
+    resolved_pack = pack or load_cached_pack_manifest(paths)
+    parked_by_profile: list[str] = []
+    if (disable_ids or disable_filenames) and paths.mods_dir.is_dir():
+        target_jars = _resolve_pack_optional_targets(resolved_pack, disable_ids, disable_filenames)
+        if target_jars:
+            paths.optional_off_dir.mkdir(parents=True, exist_ok=True)
+        for fname in target_jars:
+            src = safe_join(paths.mods_dir, fname)
+            if not src.is_file():
+                continue
+            dst = safe_join(paths.optional_off_dir, fname)
+            if dst.exists():
+                dst.unlink()
+            shutil.move(str(src), str(dst))
+            parked_by_profile.append(fname)
+            applied.append(f"Mod opcional desactivado: {fname}")
+
+    if parked_by_profile:
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        meta["parked_by_profile"] = parked_by_profile
+        meta_file.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     # 7. Launcher JVM args (validated against security whitelist)
     launcher_cfg = profile.get("launcher") or {}

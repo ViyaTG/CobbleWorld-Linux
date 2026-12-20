@@ -14,8 +14,9 @@ Ninguno de los dos se aplica de forma automática: puedes activarlos manualmente
 ## Cómo funcionan los perfiles
 
 - **100 % del lado del cliente:** Todos los cambios afectan únicamente al renderizado local, al audio o al recolector de basura de Java. El comportamiento del servidor no cambia y los modelos y animaciones de los Pokémon de Cobblemon permanecen intactos.
-- **Respaldo automático y cambio limpio:** La primera vez que aplicas un perfil, el launcher guarda una copia de todos los archivos que se van a modificar, tus argumentos JVM previos y el estado de tus mods opcionales en `optimizer-profiles/.backup-original/`. Al cambiar directamente de un perfil a otro, primero restaura esa base original para que no se mezclen ajustes entre perfiles.
-- **Se conservan al actualizar el modpack:** La sincronización respeta las políticas `keep-edits` y `once` de `pack.json`, por lo que las actualizaciones normales del modpack mantienen tu optimización activa. Si ejecutas una reparación completa (`cobbleworld-linux repair`), se restauran los valores por defecto del modpack.
+- **Respaldo fresco y restauración limpia:** Cada vez que aplicas un perfil, el launcher guarda una copia actual de los archivos modificados, tus argumentos JVM previos y los mods opcionales del pack que desactiva el perfil en `optimizer-profiles/.backup-original/`. Al cambiar de un perfil a otro restaura primero esa base y, al pulsar **Restaurar originales** (`cobbleworld-linux optimize restore`), borra `.backup-original/` para que tras una actualización del modpack nunca se restauren configuraciones antiguas.
+- **Compatible con actualizaciones del modpack:** La sincronización respeta las políticas `keep-edits` y `once` de `pack.json`. Si el modpack no cambió su copia de un archivo, conserva tus ajustes; si una nueva versión del modpack actualiza un archivo `keep-edits`, el launcher respalda tu versión en `.bak` e instala la nueva para que siempre recibas las correcciones oficiales.
+- **Solo mods opcionales declarados:** Los perfiles mueven únicamente mods marcados explícitamente como `env.client == "optional"` en `pack.json` (mediante `optional.id`, nunca por prefijo de nombre), sin tocar mods obligatorios ni mods extra del usuario.
 
 ## Cómo activar o restaurar perfiles
 
@@ -63,6 +64,7 @@ Pensado para estabilizar caídas de FPS (por ejemplo, bajones de 120 a 90 FPS en
 | Subtle Effects | `config/subtle_effects/general.toml`, `entities.toml`, `environment.toml` | `particleRenderDistance = 4`, desactiva hojas en suelo/agua, sube `entityUpdateFrequency = 40`, quita nubes de polvo al correr/caer, Zzz de mobs durmiendo, ondas secundarias de salpicadura, luciérnagas y cascadas grandes/forzadas |
 | Particle Rain | `config/particlerain/config.json` | `maxParticleAmount: 350`, `particleDensity: 50`, `particleStormDensity: 80`, `particleDistance: 12` |
 | Visuality | `config/visuality.json` | Desactiva `waterCircles`, `shinyArmorEnabled` y `shinyBlocksEnabled` (conserva las partículas de golpe) |
+| Sodium | `config/sodium-options.json` | `chunk_builder_threads: 4` (acelera la reconstrucción de chunks al cambiar de dimensión) |
 | Luces dinámicas | `config/lambdynlights.toml` | `mode = "fast"`, desactiva luz dinámica en `firefly` y `beam` |
 | Sound Physics | `config/sound_physics_remastered/soundphysics.properties` | Reduce la carga de rayos: `environment_evaluation_ray_count=16`, `environment_evaluation_ray_bounces=2`, `max_occlusion_rays=8` |
 | ModernFix | `config/modernfix-mixins.properties` | Asegura `mixin.perf.dynamic_resources=true` |
@@ -100,7 +102,7 @@ Pensado para priorizar la máxima estabilidad de FPS en zonas muy pobladas o equ
 | Sound Physics | `config/sound_physics_remastered/soundphysics.properties` | `enabled=false` |
 | ModernFix | `config/modernfix-mixins.properties` | Asegura `mixin.perf.dynamic_resources=true` |
 | Xaero's World Map | `config/xaero/world-map/client.cfg` | `max_loaded_regions = 120` |
-| Mods opcionales | `mods/` -> `optional-off/` | Desactiva `visuality`, `SmoothPlayerAnimations`, `skinlayers3d` y `watut` |
+| Mods opcionales | `mods/` -> `optional-off/` | Desactiva los IDs opcionales declarados en el pack: `visuality`, `smooth-player-animations`, `3d-skin-layers` y `watut` |
 | Recolector de basura JVM | `launcher-settings.json` | Define `extra_jvm_args` como `-XX:+UseZGC -XX:+ZGenerational` |
 
 ### Qué esperar de este perfil
@@ -121,6 +123,6 @@ Si quieres comprobar dentro del juego qué sigue consumiendo tiempo de fotograma
 
 ## Modo de poca memoria frente a perfiles de optimización
 
-El launcher también incluye el **Modo de poca memoria** (`cobbleworld-linux config set-low-memory on` o la casilla en **Ajustes > Memoria**), pensado para equipos con **8 GB de RAM o menos** (en esos PCs se activa solo). Antes de iniciar el juego limita `renderDistance` y `simulationDistance` a `5`, desactiva Distant Horizons, activa `mixin.perf.dynamic_resources=true`, limita el mapa de Xaero a `120` regiones cargadas y filtra flags periódicos de G1GC que provocan tirones.
+El launcher también incluye el **Modo de poca memoria** (`cobbleworld-linux config set-low-memory on` o la casilla en **Ajustes > Memoria**), pensado para equipos con **8 GB de RAM o menos** (en esos PCs se activa solo). Antes de iniciar el juego limita `renderDistance` y `simulationDistance` a `5`, desactiva los mods opcionales marcados con `"optional.perf": "heavy"` en `pack.json` (respetando si el jugador los vuelve a activar), activa `mixin.perf.dynamic_resources=true`, limita el mapa de Xaero a `120` regiones cargadas y filtra flags periódicos de G1GC que provocan tirones.
 
 En equipos con 16 GB de RAM o más, conviene mantener el Modo de poca memoria desactivado y usar `equilibrado` o `agresivo` para mejorar la estabilidad de FPS sin bajar la distancia de renderizado a 5 chunks.
